@@ -30,9 +30,9 @@ CMD ["uvicorn", "sbc_vision.api.main:app", "--host", "0.0.0.0", "--port", "8000"
 FROM runtime-base AS vision
 # Les poids de la release sont intégrés à la construction et vérifiés par leur SHA-256.
 ADD --chmod=0444 --checksum=sha256:ca7328d36a63f11c20c01ea6547cd388d3153e6f146fd9f5dc9a8b9257d25167 \
-    https://github.com/rayanmzr/SBC-Vision/releases/download/modeles-v1/yolo26s-easysbc-ft-s0.onnx /app/models/yolo26s-easysbc-ft-s0.onnx
+    https://github.com/rayanmzr/SBC-Vision/releases/download/modeles-v1/yolo26s-easysbc-ft-s0.onnx /app/yolo26s-easysbc-ft-s0.onnx
 ENV SBC_PERCEPTION_MODE=detector \
-    SBC_DETECTOR=yolo:/app/models/yolo26s-easysbc-ft-s0.onnx \
+    SBC_DETECTOR=yolo:/app/yolo26s-easysbc-ft-s0.onnx \
     SBC_CARD_LAYOUT=club-list \
     SBC_OCR_MODE=tesseract-regions
 

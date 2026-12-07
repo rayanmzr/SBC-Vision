@@ -39,11 +39,13 @@ jobs:
         shell: bash
         run: |
           docker build --target vision -t sbc-vision:vision .
-          export SBC_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          SBC_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export SBC_API_KEY
           docker run -d --name sbc-vision-ci -e SBC_API_KEY -p 127.0.0.1:8000:8000 sbc-vision:vision
-          trap 'docker rm -f sbc-vision-ci >/dev/null' EXIT
-          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/health \
-            | python -c 'import json, sys; assert json.load(sys.stdin)["model_loaded"]'
+          trap 'docker logs sbc-vision-ci; docker rm -f sbc-vision-ci >/dev/null' EXIT
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 --max-time 3 --retry-max-time 30 \
+            -o /tmp/sbc-health.json http://127.0.0.1:8000/health
+          python -c 'import json; assert json.load(open("/tmp/sbc-health.json"))["model_loaded"]'
           curl -fsS -H "Authorization: Bearer $SBC_API_KEY" http://127.0.0.1:8000/api/v1/capabilities \
             | python -c 'import json, sys; d = json.load(sys.stdin); assert d["perception_mode"] == "detector" and d["ocr_mode"] == "tesseract-regions"'
           curl -fsS --max-time 25 -H "Authorization: Bearer $SBC_API_KEY" -H 'Content-Type: image/png' \
