@@ -151,6 +151,7 @@ it('ne présente jamais un calcul impossible comme une proposition prête', asyn
     expect(screen.getByText(/Aucune équipe trouvée dans le catalogue actuel/)).toBeTruthy();
     expect(screen.queryByText(/Prix inconnu/)).toBeNull();
     expect(screen.queryByText(/Proposition prête/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Voir la composition' })).toBeNull();
     expect(fillSbc).not.toHaveBeenCalled();
 });
 
@@ -251,6 +252,15 @@ it('conserve la proposition si un achat ou une vérification manuelle bloque le 
     await screen.findByText('À acheter manuellement : Exemple.');
     expect(screen.getByText('Composition proposée')).toBeTruthy();
     expect(screen.queryByText(/joueurs placés/)).toBeNull();
+    const calls = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Voir la composition' }));
+    expect(await screen.findByRole('button', { name: 'Équipe', pressed: true })).toBeTruthy();
+    const report = await screen.findByRole('region', { name: 'Rapport de composition SBC' });
+    expect(report.getAttribute('data-report-state')).toBe(fixture.proposal.report.solution.status);
+    expect(screen.getAllByText('Eli Test').length).toBeGreaterThan(0);
+    expect(prepareSbc).toHaveBeenCalledOnce();
+    expect(fillSbc).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(calls);
 });
 
 it('enchaîne autorisation explicite, nouveau calcul et placement avec la nouvelle révision', async () => {

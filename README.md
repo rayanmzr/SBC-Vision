@@ -170,12 +170,17 @@ La cible est la **vraie Web App**. L'exécution automatique sur le service réel
 
 ## Vision et évaluation
 
-- 300 à 500 captures annotées prévues, incluant des captures réelles obtenues lors de navigations manuelles et un sous-ensemble WebUI.
-- Comparaison OpenCV + OCR / détecteur affiné + OCR ; référence OmniParser optionnelle.
-- Au moins 50 captures de 5 domaines exclus de l'entraînement et de la validation.
-- mAP@0,5, erreur OCR, F1 des éléments JSON, validité du schéma, latence et taux de réussite du parcours.
+Le test WebUI sur 1 000 sites et le test manuel sur 48 captures de cinq sites comparent
+OpenCV + gradient boosting à YOLO26s. Sur WebUI test, le mAP@0,5 par classe passe de 0,283
+à 0,539. La [synthèse du benchmark](notebooks/benchmark-v1.md) présente les scores et les
+cas d'échec. Les notebooks couvrent [l'exploration](notebooks/01_exploration.ipynb),
+[l'entraînement](notebooks/03_entrainement.ipynb) et [l'évaluation](notebooks/04_evaluation.ipynb).
+Le [protocole](docs/EVALUATION.md) décrit les mesures du parcours EA.
 
-Les résultats ne sont pas encore mesurés. Le [protocole](docs/EVALUATION.md) précise les splits et les métriques.
+## Démonstration de soutenance
+
+Le [guide de démonstration](docs/SOUTENANCE.md) rejoue deux SBC fictifs, le refus d'une
+proposition quand une carte est protégée et le protocole de mesure OCR sur une session indépendante.
 
 ## Planning et liens
 

@@ -6,6 +6,8 @@ par carte et configuration du serveur. Le diagnostic ouvre les vues de développ
 décrites ci-dessous ; elles ne sont plus l'accueil de l'extension.
 
 Le bouton SBC lit les conditions courantes dans le DOM puis calcule la proposition.
+**Voir la composition** ouvre ce rapport dans la vue **Équipe**, avec le terrain,
+les conditions, le coût et les achats suggérés, sans recalcul ni nouveau placement.
 Le contrôleur recherche ensuite les cartes du club dans une composition vide, uniquement
 si elles sont déprotégées et identifiées sans ambiguïté. Les achats restent manuels.
 Le placement est testé sur des scènes fictives ; les essais EA restent en lecture.

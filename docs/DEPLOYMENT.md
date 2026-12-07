@@ -148,6 +148,22 @@ Pour sauvegarder une vraie base, utiliser la sauvegarde SQLite ou arrêter le se
 avant de copier les fichiers ; copier seulement le fichier principal pendant des
 écritures ne suffit pas toujours.
 
-La suite de #18 est le choix du fournisseur et du budget, puis le proxy HTTPS,
-l'injection des secrets, le déploiement de l'image validée et les mesures à distance.
-Le détecteur entraîné et l'OCR automatique de l'écran restent des travaux distincts.
+## 7. Image avec le modèle entraîné
+
+```bash
+docker build --target vision -t sbc-vision:vision .
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env.shared sbc-vision:vision
+curl -fsS http://127.0.0.1:8000/health
+```
+
+La cible `vision` embarque Tesseract et le modèle ONNX de la release `modeles-v1`,
+vérifié par son SHA-256 lors de la construction. Générer `.env.shared` avec la commande
+de la section 3. En hébergement, déployer l'image construite avec `--target vision`,
+publier le port 8000 derrière HTTPS et injecter `SBC_API_KEY` via le gestionnaire de
+secrets. L'inventaire et le solveur restent sur le poste pour ce déploiement vision seul.
+La CI démarre cette image, vérifie le modèle et lance une analyse HTTP sur une fixture fictive.
+
+Vérifier `model_loaded: true`, puis configurer l'URL HTTPS et la clé dans **Réglages**
+de l'extension. Dans **Analyser**, envoyer une capture publique ou fictive adaptée au
+modèle, vérifier le JSON et relever la latence. Le choix du fournisseur, le déploiement
+et les mesures à distance restent suivis dans #18.
