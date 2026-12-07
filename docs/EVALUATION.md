@@ -16,8 +16,8 @@ Le modèle retrouve-t-il les éléments interactifs et produit-il une sortie exp
 
 | Approche | Objectif |
 | --- | --- |
-| OpenCV + OCR | Baseline classique explicable |
-| Détecteur affiné + OCR | Méthode adaptée aux annotations du groupe |
+| OpenCV + gradient boosting | Baseline classique explicable |
+| YOLO26s affiné | Détecteur entraîné sur WebUI puis adapté aux cartes et emplacements |
 | OmniParser sans adaptation | Référence optionnelle selon matériel et temps |
 
 Même jeu de test, même ontologie harmonisée, même protocole et matériel indiqué. Les cartes et emplacements propres à EA FC peuvent être évalués séparément des classes génériques communes aux sites.
@@ -43,7 +43,11 @@ La validité syntaxique du JSON ne mesure pas sa justesse. La preuve d'optimalit
 
 Chaque entraînement enregistre commit Git, version du manifeste, paramètres, seed, métriques, environnement et artefacts utiles. Conserver un exemple réussi et plusieurs cas d'échec commentés. Pour l'explicabilité, comparer des visualisations de régions sensibles et documenter ce qui influence la détection.
 
-Les résultats seront ajoutés après les premières mesures, avec les liens vers les runs correspondants.
+Les [résultats de détection](../notebooks/benchmark-v1.md) reprennent WebUI, le test manuel
+hors domaine et l'adaptation historique sur EasySBC. Le test manuel compte 48 captures
+exploitables sur les 50 prévues. Le [notebook d'évaluation](../notebooks/04_evaluation.ipynb)
+permet de rejouer l'inférence et d'afficher les rapports bruts quand ils sont disponibles.
+Les mesures de CER et de réussite du parcours EA relèvent des essais métier ci-dessous.
 
 Le [diagnostic HTTP du 16 novembre](OCR_API.md#résultats-du-16-novembre-2026) reprend le lecteur de Rayan sur trois images publiques avec régions fournies : 7 champs exacts sur 14 au seuil 0,75 et CER 16,9 %. C'est un lot exploratoire de développement, avec cadrages contrôlés pendant sa préparation ; aucune performance de détection ni généralisation n'en est déduite. Les références et empreintes sont versionnées, les images et rapports restent locaux.
 
