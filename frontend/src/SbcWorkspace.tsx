@@ -32,6 +32,7 @@ type Document = {
     source: 'file' | 'synthetic' | 'api';
     name: string;
     mode?: 'demo' | 'local';
+    fromHome?: boolean;
 };
 const noConnection = async () => false;
 
@@ -40,14 +41,26 @@ export default function SbcWorkspace({
     connected = false,
     onConnect = noConnection,
     ocrChallenge,
+    initialReport,
 }: {
     apiUrl?: string;
     connected?: boolean;
     onConnect?: () => Promise<boolean>;
     ocrChallenge?: SolverReport['challenge'] | null;
+    initialReport?: SolverReport | null;
 }) {
     const [source, setSource] = useState<'api' | 'file' | 'example'>('api');
-    const [document, setDocument] = useState<Document | null>(null);
+    const [document, setDocument] = useState<Document | null>(() =>
+        initialReport
+            ? {
+                  source: 'api',
+                  mode: isSyntheticReport(initialReport) ? 'demo' : 'local',
+                  name: 'Proposition calculée par l’API',
+                  data: { kind: 'solver', report: initialReport },
+                  fromHome: true,
+              }
+            : null,
+    );
     const [scenario, setScenario] = useState<Scenario>('optimal');
     const [inputsOpen, setInputsOpen] = useState(false);
     const [shoppingOpen, setShoppingOpen] = useState(false);
@@ -58,8 +71,14 @@ export default function SbcWorkspace({
     const request = useRef(0);
     const fileInput = useRef<HTMLInputElement>(null);
     const apiReset = useCallback(
-        () => setDocument((previous) => (previous?.source === 'api' ? null : previous)),
-        [],
+        // Le panneau API se réinitialise au montage. Le rapport reçu de l’accueil est déjà calculé.
+        () =>
+            setDocument((previous) =>
+                previous?.source === 'api' && (!previous.fromHome || ocrChallenge)
+                    ? null
+                    : previous,
+            ),
+        [ocrChallenge],
     );
     const apiStart = useCallback(() => {
         const token = ++request.current;

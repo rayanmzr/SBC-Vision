@@ -53,9 +53,14 @@ function describeError(error: unknown, context: string): Notice {
     };
 }
 
-export default function App() {
+export default function App({ initialReport }: { initialReport?: SolverReport | null }) {
     const [workspace, setWorkspace] = useState<'perception' | 'sbc' | 'settings' | 'controller'>(
-        () => (location.hash === '#connection-title' ? 'settings' : 'perception'),
+        () =>
+            initialReport
+                ? 'sbc'
+                : location.hash === '#connection-title'
+                  ? 'settings'
+                  : 'perception',
     );
     const [controllerRunning, setControllerRunning] = useState(false);
     const [ocrChallenge, setOcrChallenge] = useState<SolverReport['challenge'] | null>(null);
@@ -422,6 +427,7 @@ export default function App() {
                         connected={!!connection}
                         onConnect={connect}
                         ocrChallenge={ocrChallenge}
+                        initialReport={apiSession === 0 ? initialReport : null}
                     />
                 </div>
                 {workspace === 'controller' && (

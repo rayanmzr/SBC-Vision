@@ -43,7 +43,7 @@ export default function App() {
     const [vision, setVision] = useState<VisionReport | null>(null);
     const [authorization, setAuthorization] = useState(false);
     const [proposal, setProposal] = useState<SolverReport | null>(null);
-    const [tools, setTools] = useState(false),
+    const [tools, setTools] = useState<'diagnostics' | 'composition' | null>(null),
         [ready, setReady] = useState(false);
     const current = useRef<AbortController | null>(null);
     useEffect(() => {
@@ -219,10 +219,10 @@ export default function App() {
     if (tools)
         return (
             <Suspense fallback={<p>Chargement…</p>}>
-                <button className="text-button" onClick={() => setTools(false)}>
+                <button className="text-button" onClick={() => setTools(null)}>
                     ← Retour
                 </button>
-                <Diagnostics />
+                <Diagnostics initialReport={tools === 'composition' ? proposal : null} />
             </Suspense>
         );
     return (
@@ -327,6 +327,11 @@ export default function App() {
                                 );
                             })}
                         </ul>
+                        {!busy && ['optimal', 'feasible'].includes(proposal.solution.status) && (
+                            <button className="text-button" onClick={() => setTools('composition')}>
+                                Voir la composition
+                            </button>
+                        )}
                     </section>
                 )}
                 <details className="quick-options">
@@ -396,7 +401,11 @@ export default function App() {
                             onChange={(e) => setKey(e.target.value)}
                         />
                     </label>
-                    <button className="text-button" disabled={busy} onClick={() => setTools(true)}>
+                    <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => setTools('diagnostics')}
+                    >
                         Diagnostic et protections des cartes
                     </button>
                 </details>

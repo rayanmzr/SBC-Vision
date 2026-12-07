@@ -35,6 +35,22 @@ jobs:
       - run: docker build -t sbc-vision:ci .
       - name: Vérifier accès, perception, solveur et persistance du conteneur
         run: python scripts/smoke_docker.py --image sbc-vision:ci
+      - name: Tester le modèle de la release dans l’image vision
+        shell: bash
+        run: |
+          docker build --target vision -t sbc-vision:vision .
+          export SBC_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          docker run -d --name sbc-vision-ci -e SBC_API_KEY -p 127.0.0.1:8000:8000 sbc-vision:vision
+          trap 'docker rm -f sbc-vision-ci >/dev/null' EXIT
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/health \
+            | python -c 'import json, sys; assert json.load(sys.stdin)["model_loaded"]'
+          curl -fsS -H "Authorization: Bearer $SBC_API_KEY" http://127.0.0.1:8000/api/v1/capabilities \
+            | python -c 'import json, sys; d = json.load(sys.stdin); assert d["perception_mode"] == "detector" and d["ocr_mode"] == "tesseract-regions"'
+          curl -fsS --max-time 25 -H "Authorization: Bearer $SBC_API_KEY" -H 'Content-Type: image/png' \
+            --data-binary @data/fixtures/perception.synthetic.png \
+            -o /tmp/sbc-perception.json -w 'Analyse HTTP : %{time_total} s\n' \
+            'http://127.0.0.1:8000/api/v1/perception/analyze?capture_id=vision-ci'
+          python -c 'import json; d = json.load(open("/tmp/sbc-perception.json")); assert d["capture_id"] == "vision-ci" and d["elements"]; print(len(d["elements"]), "éléments détectés")'
 
   extension:
     runs-on: ubuntu-latest
