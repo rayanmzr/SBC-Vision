@@ -177,6 +177,11 @@ cas d'échec. Les notebooks couvrent [l'exploration](notebooks/01_exploration.ip
 [l'entraînement](notebooks/03_entrainement.ipynb) et [l'évaluation](notebooks/04_evaluation.ipynb).
 Le [protocole](docs/EVALUATION.md) décrit les mesures du parcours EA.
 
+## Démonstration de soutenance
+
+Le [guide de démonstration](docs/SOUTENANCE.md) rejoue deux SBC fictifs, le refus d'une
+proposition quand une carte est protégée et le protocole de mesure OCR sur une session indépendante.
+
 ## Planning et liens
 
 - [GitHub Project](https://github.com/users/rayanmzr/projects/5)
