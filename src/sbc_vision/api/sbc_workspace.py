@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,10 +18,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from sbc_vision.contracts.ocr import OcrAnalysisResponse, VisionFrame
-from sbc_vision.sbc_engine.models import Candidate, CardObservation, Challenge
+from sbc_vision.sbc_engine.models import STATS_UNCERTAIN, Candidate, CardObservation, Challenge
 
 router = APIRouter(prefix="/api/v1/sbc", tags=["sbc"])
 solve_slot = BoundedSemaphore(1)
+MAX_BUDGET = 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,8 @@ class SolveRequest(BaseModel):
     max_card_value: int | None = Field(default=None, gt=0, le=1_000_000_000)
     seconds: float = Field(default=3.0, gt=0, le=30)
     prefer_club: bool = False
+    club_price_tolerance: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    automatic_limits: bool = False
     challenge: Challenge | None = None
 
 
@@ -64,7 +68,7 @@ class SbcReadingRequest(BaseModel):
     requirements: str = Field(min_length=1, max_length=16000)
     positions: list[str] = Field(min_length=1, max_length=11)
     market: Literal["pc", "ps"] = "pc"
-    budget: int = Field(ge=0, le=1_000_000_000)
+    budget: int = Field(default=MAX_BUDGET, ge=0, le=MAX_BUDGET)
 
 
 class InventoryChoice(BaseModel):
@@ -229,7 +233,7 @@ class SbcWorkspace:
                 "data_mode_mismatch",
                 "La provenance de la base ne correspond pas au mode configuré.",
             )
-        pool = self.players.load_pool(db, challenge.market if challenge else "pc", now=reference)
+        pool = self.load_pool(db, challenge.market if challenge else "pc", reference)
         # La péremption d'un prix change aussi la révision, sans recopier les règles du moteur.
         serialized = json.dumps(
             {
@@ -242,6 +246,11 @@ class SbcWorkspace:
             sort_keys=True,
         )
         return hashlib.sha256(serialized.encode()).hexdigest(), pool
+
+    def load_pool(self, db, market, reference):
+        return self.players.load_pool(
+            db, market, now=reference, keep_owned_estimates=self.config.mode == "local"
+        )
 
     @staticmethod
     def scan_document(db):
@@ -304,8 +313,8 @@ class SbcWorkspace:
                 )
                 or [
                     c["id"]
-                    for c in self.players.find_candidates(
-                        db, CardObservation.model_validate(reading)
+                    for c in self.players.find_dom_candidates(
+                        db, CardObservation.model_validate(reading), match[0].get("rarity")
                     )
                 ]
                 != [candidate["card_id"]]
@@ -420,13 +429,15 @@ class SbcWorkspace:
                 for key in ("budget", "max_card_value")
                 if getattr(request, key) is not None
             }
+            if request.automatic_limits:
+                preferences = {"budget": MAX_BUDGET, "max_card_value": None}
             challenge = Challenge.model_validate({**challenge.model_dump(), **preferences})
             reference = self.reference_time(document)
             with closing(self.players.open_database(self.config.database)) as db:
                 db.execute("BEGIN")
                 revision, _ = self.read_state(db, document, configured, reference)
                 self.require_revision(revision, request.expected_revision)
-                pool = self.players.load_pool(db, challenge.market, now=reference)
+                pool = self.load_pool(db, challenge.market, reference)
             started = monotonic()
             # Chercher d'abord un remplissage sans achat, sous les mêmes limites de valeur.
             club = [c for c in pool if c.owned and not c.protected]
@@ -434,24 +445,54 @@ class SbcWorkspace:
                 self.solver.solve(
                     challenge, club, seconds=request.seconds / 2, prefer_low_rating=True
                 )
-                if request.prefer_club and club
+                if request.prefer_club and club and not request.automatic_limits
                 else None
             )
             club_only = outcome is not None and outcome.status in {"optimal", "feasible"}
-            if not club_only:
-                outcome = self.solver.solve(
-                    challenge, pool, seconds=max(0.001, request.seconds - (monotonic() - started))
+            tolerance = request.club_price_tolerance
+            market_keys = (
+                {
+                    c.key
+                    for c in self.solver.eligible(challenge, pool)
+                    if not c.owned and c.value <= challenge.budget
+                }
+                if club_only and tolerance is not None
+                else set()
+            )
+            if not club_only or market_keys:
+                mixed = self.solver.solve(
+                    challenge,
+                    pool,
+                    seconds=max(0.001, request.seconds - (monotonic() - started)),
+                    club_price_tolerance=tolerance or 0,
+                    minimize_card_ceiling=request.automatic_limits,
                 )
+                if not club_only or (
+                    mixed.total_cost is not None
+                    and self.solver.priority_cost(
+                        mixed.total_cost,
+                        sum(a.candidate_key in market_keys for a in mixed.assignments),
+                        tolerance or 0,
+                    )
+                    < self.solver.priority_cost(outcome.total_cost, 0, tolerance or 0)
+                ):
+                    outcome, club_only = mixed, False
             outcome = outcome.model_copy(update={"elapsed_seconds": monotonic() - started})
+            selected_keys = {a.candidate_key for a in outcome.assignments}
+            selected = [card for card in pool if card.key in selected_keys]
+            if request.automatic_limits and outcome.purchase_cost is not None:
+                # Ces valeurs décrivent l'équipe retenue, sans imposer des plafonds à la recherche.
+                challenge = challenge.model_copy(
+                    update={
+                        "budget": outcome.purchase_cost,
+                        "max_card_value": max((card.value for card in selected), default=None),
+                    }
+                )
             report = {
                 "challenge": challenge.model_dump(),
                 "price_reference_at": reference.isoformat(),
                 "solution": outcome.model_dump(),
-                "selected_candidates": [
-                    card.model_dump()
-                    for card in pool
-                    if card.key in {a.candidate_key for a in outcome.assignments}
-                ],
+                "selected_candidates": [card.model_dump() for card in selected],
                 "verification": self.solver.verification(challenge, pool, outcome),
                 "shopping_list": self.solver.shopping_list(challenge, pool, outcome),
                 "data_kind": "synthetic" if self.config.mode == "demo" else "local",
@@ -468,7 +509,7 @@ class SbcWorkspace:
                     db, latest_document, latest_challenge, latest_reference
                 )
                 self.require_revision(latest_revision, revision)
-                current = self.players.load_pool(db, challenge.market, now=latest_reference)
+                current = self.load_pool(db, challenge.market, latest_reference)
                 placement = self.placement_plan(db, report)
             if (
                 outcome.status in {"optimal", "feasible"}
@@ -489,14 +530,22 @@ class SbcWorkspace:
         if self.config.mode != "local":
             raise fail(409, "local_inventory_required", "Le scan EA exige une base en mode local.")
         document, challenge, _ = self.challenge_document()
+        observation = request.model_dump(exclude={"expected_revision", "confirmed"})
         with closing(self.players.open_database(self.config.database)) as db:
+            if request.complete and not request.confirmed:
+                # Charger les preuves publiques avant la transaction qui confirme l'inventaire.
+                revision, _ = self.read_state(
+                    db, document, challenge, self.reference_time(document)
+                )
+                self.require_revision(revision, request.expected_revision)
+                self.players.refresh_dom_rosters(db, observation)
             db.execute("BEGIN IMMEDIATE")
             revision, _ = self.read_state(db, document, challenge, self.reference_time(document))
             self.require_revision(revision, request.expected_revision)
             try:
                 report = self.players.save_dom_scan(
                     db,
-                    request.model_dump(exclude={"expected_revision", "confirmed"}),
+                    observation,
                     confirmed=request.confirmed,
                 )
             except ValueError as exc:
@@ -528,16 +577,20 @@ class SbcWorkspace:
                 )
             frames[identifier] = frame
             for card in frame.ocr.cards if frame.ocr else []:
-                if not card.reading or card.issues:
+                reading = card.reading
+                if not reading or (card.issues and card.issues != [STATS_UNCERTAIN]):
                     uncertain += 1
                     continue
-                reading = card.reading.model_dump()
-                # Il s'agit de lectures uniques, pas d'une identité d'exemplaire prouvée.
-                key = json.dumps(
-                    {k: reading.get(k) for k in ("name", "rating", "position", "stats")},
-                    sort_keys=True,
-                )
-                cards[key] = card.model_dump()
+                # Une lecture sans statistiques ne duplique pas la lecture plus complète.
+                key = self.players.normalize_name(reading.name), reading.rating
+                versions = cards.setdefault(key, {})
+                stats = tuple(sorted(reading.stats.items()))
+                current = versions.get(stats)
+                if current is None or (len(card.candidate_ids) == 1, reading.confidence) > (
+                    len(current.candidate_ids) == 1,
+                    current.reading.confidence,
+                ):
+                    versions[stats] = card
         for action in request.actions:
             frame = frames.get(action.capture_id)
             if (
@@ -562,19 +615,39 @@ class SbcWorkspace:
                 raise fail(
                     422, "vision_end_unproven", "La fin du parcours vision n'est pas vérifiée."
                 )
+        readings = [
+            card.model_dump()
+            for versions in cards.values()
+            for stats, card in versions.items()
+            if stats or len(versions) == 1
+        ]
         report = {
             "source": "vision",
             "captures": len(frames),
-            "readings": len(cards),
+            "readings": len(readings),
             "uncertain": uncertain,
-            "identified": sum(len(c["candidate_ids"]) == 1 for c in cards.values()),
+            "identified": sum(len(c["candidate_ids"]) == 1 for c in readings),
             "complete": request.complete,
             "inventory_updated": False,
-            "cards": list(cards.values()),
+            "cards": readings,
             "actions": [a.model_dump() for a in request.actions],
             "capture_ids": request.capture_ids,
         }
+        indexed = self.vision_rows(frames, request.actions)
         with closing(self.players.open_database(self.config.database)) as db, db:
+            if indexed is not None:
+                from sbc_vision.perception.club_badges import identify_badges
+
+                readings, pending, coverage = indexed
+                identify_badges(db, readings, frames, directory)
+                report.update(
+                    cards=readings,
+                    readings=len(readings),
+                    identified=sum(len(card["candidate_ids"]) == 1 for card in readings),
+                    cards_observed=len(readings) + len(pending),
+                    coverage_complete=request.complete and coverage,
+                    unread_rows=pending,
+                )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS vision_scans (id TEXT PRIMARY KEY,data TEXT NOT NULL)"
             )
@@ -586,6 +659,51 @@ class SbcWorkspace:
             directory / f"scan-{hashlib.sha256(request.capture_ids[0].encode()).hexdigest()}.json"
         ).write_text(json.dumps(report, ensure_ascii=False, indent=2))
         return report
+
+    @staticmethod
+    def vision_rows(frames, actions):
+        order = {identifier: index for index, identifier in enumerate(frames)}
+        first = max(
+            (order[action.capture_id] + 1 for action in actions if action.action == "previous"),
+            default=0,
+        )
+        forward = {action.capture_id for action in actions if action.action == "next"}
+        pages, page = defaultdict(dict), 1
+        for frame in list(frames.values())[first:]:
+            if frame.scene != "players":
+                continue
+            cards = {card.element_id: card for card in frame.ocr.cards} if frame.ocr else {}
+            for row in frame.rows:
+                if row.list_index is None:
+                    return None  # Les anciens relevés n'avaient pas d'indice visuel de ligne.
+                versions = pages[page].setdefault(row.list_index + 1, [])
+                if card := cards.get(row.element_id):
+                    if card.reading and (not card.issues or card.issues == [STATS_UNCERTAIN]):
+                        versions.append(card)
+            if frame.capture_id in forward:
+                page += 1
+        if not pages:
+            return None
+        coverage = len(pages) == page and all(
+            sorted(rows) == list(range(1, max(rows) + 1)) for rows in pages.values()
+        )
+        readings, pending = [], []
+        for number, rows in pages.items():
+            for position, cards in sorted(rows.items()):
+                location = {"page": number, "row": position}
+                if cards:
+                    best = max(
+                        cards,
+                        key=lambda card: (
+                            len(card.candidate_ids) == 1,
+                            bool(card.reading.stats),
+                            card.reading.confidence,
+                        ),
+                    )
+                    readings.append({**best.model_dump(), **location})
+                else:
+                    pending.append(location)
+        return readings, pending, coverage
 
     def latest_scan(self) -> dict:
         revision = self.snapshot().revision

@@ -1,41 +1,35 @@
 # Extension Chrome SBC Vision — SBV-015
 
-L'accueil courant est limité à **Scanner mon club** et **Compléter ce SBC**. La connexion
-se fait lors de l'action, sans bouton intermédiaire. Options regroupe budget, plafond
-par carte et configuration du serveur. Le diagnostic ouvre les vues de développement
-décrites ci-dessous ; elles ne sont plus l'accueil de l'extension.
+Le popup propose **Scanner mon club** et **Compléter ce SBC**. La date de la dernière
+analyse enregistrée s'affiche au-dessus du bouton de scan. Le menu **Options de l'extension**
+de Chrome ouvre les réglages de connexion, le journal et les vues de diagnostic.
 
-Le bouton SBC lit les conditions courantes dans le DOM puis calcule la proposition.
-**Voir la composition** ouvre ce rapport dans la vue **Équipe**, avec le terrain,
-les conditions, le coût et les achats suggérés, sans recalcul ni nouveau placement.
-Le contrôleur recherche ensuite les cartes du club dans une composition vide, uniquement
-si elles sont déprotégées et identifiées sans ambiguïté. Les achats restent manuels.
-Le placement est testé sur des scènes fictives ; les essais EA restent en lecture.
-Aucun échange ni confirmation finale n'est exécuté par le contrôleur.
+**Compléter ce SBC** lit les conditions dans le DOM. Le budget et le plafond par carte
+sont déterminés au calcul. Le contrôleur ne place que les cartes du club déprotégées et
+identifiées sans ambiguïté. Le popup affiche le nombre de placements réussis ou garde
+la proposition si un achat ou une vérification manuelle est nécessaire. Les achats et
+la validation finale restent manuels.
 
-Le choix **Vision + OCR uniquement** parcourt le club depuis les captures : contrôle
-des boutons lus par OCR, défilement et nouvelles observations. Aucun lecteur HTML
-de joueurs ni secours HTML n'est appelé. Images, régions OCR et actions sont conservées
-côté serveur dans `vision_proof/`, à côté de la base locale ; l'inventaire confirmé
-reste distinct. Ce mode vise la preuve pédagogique, sans prétendre reconnaître les
-exemplaires, prêts ou joueurs actifs qui ne sont pas lisibles sur l'image.
+**Vision + OCR uniquement** ouvre **Club → Players** depuis l'écran EA courant avec
+des boutons repérés dans les captures. Le défilement et la lecture utilisent les pixels.
+Images, régions OCR et actions sont conservées côté serveur dans `vision_proof/`.
+L'inventaire utilisé pour les SBC reste celui du dernier scan HTML confirmé.
+
+Les deux modes affichent le même bilan avec les observations, les versions identifiées
+et les correspondances à vérifier. Les détails indiquent les mesures propres au mode choisi.
 
 **HTML rapide** rejoint automatiquement Club → Players depuis l'écran EA courant et
 revient à la première page. Utiliser le vrai popup depuis l'icône de l'extension pour la
 capture visuelle. Une capture native bloquée est annulable et expire après huit secondes ;
 seul ce mode permet de continuer en HTML, avec l'absence d'OCR indiquée explicitement.
 
-Le scan HTML protège l'équipe active. Options permet d'autoriser explicitement les cartes
-de base, rares comprises, avec un prix récent sous le plafond ; cette action modifie seulement
-les protections locales. Le calcul rappelle les protections et les limites si aucune
-équipe n'est trouvée. Aucun coût « Prix inconnu » n'est affiché pour une équipe inexistante.
+Le scan HTML protège l'équipe active. Dans **Options de l'extension → Équipe**, les
+protections individuelles se règlent depuis l'inventaire. Le popup indique si aucune
+équipe n'a pu être trouvée.
 
-Responsable : Samy Allali. Cette version permet de capturer l'onglet actif depuis le popup,
-de joindre l'API, d'envoyer manuellement une image et d'examiner son JSON.
-L'espace **Équipe** charge l'inventaire de
-l'API, enregistre les protections et lance le véritable solveur de Rayan. Il ouvre aussi
-des rapports JSON locaux. Le scan est raccordé ; la validation du placement réel avec
-#16 reste ouverte : **le parcours de l'issue #15 n'est pas encore terminé**.
+L'espace **Analyser** permet d'envoyer une image à l'API et d'examiner son JSON.
+L'espace **Équipe** charge l'inventaire de l'API, enregistre les protections,
+lance le solveur et ouvre aussi des rapports JSON locaux.
 
 Le contrôleur, accessible depuis **Réglages → Contrôleur local**, prépare le deuxième lot de #16. Il propose observation,
 simulation et clics vérifiés sur une page locale dédiée : [guide du laboratoire](../docs/LOCAL_CONTROLLER.md).
@@ -122,14 +116,10 @@ pnpm run build
 1. Ouvrir `chrome://extensions` dans Chrome et activer le mode développeur.
 2. Choisir **Charger l'extension non empaquetée**, puis le dossier `frontend/dist`.
 3. Ouvrir SBC Vision depuis le menu des extensions.
-4. Le popup fait 440 px de large. **Ouvrir dans un onglet** offre davantage de place.
+4. Pour les réglages et le diagnostic, ouvrir **Options de l'extension** depuis Chrome.
 
-L'en-tête utilise une icône pour ouvrir cet onglet et propose une fermeture explicite
-dans le popup uniquement. L'épinglage de l'extension se règle dans Chrome.
-
-Après modification, reconstruire puis recharger l'extension. La vérification de l'aperçu
-ne remplace pas celle des autorisations dans Chrome installé. Aucun compte EA n'est
-nécessaire pour ce premier lot.
+Après modification, reconstruire puis recharger l'extension dans `chrome://extensions`.
+L'analyse d'une image importée se teste sans compte EA.
 
 ## Rôle des fichiers
 

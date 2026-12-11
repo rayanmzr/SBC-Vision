@@ -1,8 +1,8 @@
 # API Docker et préparation du partage — issue #18
 
-Ce lot prépare et vérifie le service **en local**. Aucun hébergeur n'a été choisi,
-aucun service payant ni déploiement public n'a été créé. Le choix du fournisseur,
-du budget, du domaine et du proxy HTTPS reste à faire avec l'équipe.
+L'API de perception HTTPS est déployée sur Cloud Run en `europe-west1`.
+Les sections 1 à 6 décrivent le lancement local et la configuration pour un accès partagé.
+Les sections 7 et 8 couvrent l'image avec le modèle ONNX et le test d'inférence à distance.
 
 ## 1. Construire le service
 
@@ -165,5 +165,22 @@ La CI démarre cette image, vérifie le modèle et lance une analyse HTTP sur un
 
 Vérifier `model_loaded: true`, puis configurer l'URL HTTPS et la clé dans **Réglages**
 de l'extension. Dans **Analyser**, envoyer une capture publique ou fictive adaptée au
-modèle, vérifier le JSON et relever la latence. Le choix du fournisseur, le déploiement
-et les mesures à distance restent suivis dans #18.
+modèle, vérifier le JSON et relever la latence.
+
+## 8. Mesure sur Cloud Run
+
+Le 11 décembre 2026, 21 requêtes HTTPS authentifiées et séquentielles ont été
+envoyées depuis Cloud Shell à `POST /api/v1/perception/analyze` dans `europe-west1`,
+avec la même [capture fictive](../data/fixtures/perception.synthetic.png). Les
+21 réponses ont renvoyé un HTTP 200 et les deux éléments attendus.
+
+| Mesure | Temps |
+| --- | ---: |
+| Première requête de la série | 6,892 s |
+| Médiane des 20 requêtes suivantes | 5,852 s |
+| 95ᵉ centile des 20 requêtes suivantes (interpolation linéaire) | 6,493 s |
+
+La mesure couvre l'aller-retour HTTPS et la lecture du JSON. Elle porte sur cette
+capture, depuis Cloud Shell, avec une seule requête à la fois. La révision déployée
+et la procédure de relance sont documentées dans le
+[ticket de déploiement](https://github.com/rayanmzr/SBC-Vision/issues/18).

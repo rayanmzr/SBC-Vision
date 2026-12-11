@@ -1,120 +1,96 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import ClubScanSummary, { type ClubScanResult, type HtmlScanReport } from './ClubScanSummary';
 import { StadiumBrand } from './design-a1/StadiumKit';
 import { requestJson, checkConnection } from './lib/api';
-import {
-    loadApiUrl,
-    saveApiUrl,
-    authorizeApi,
-    DEFAULT_API_URL,
-    normalizeApiUrl,
-} from './lib/platform';
-import { setSessionApiKey, clearSessionApiKey } from './lib/api-key';
+import { loadApiUrl, authorizeApi, DEFAULT_API_URL, normalizeApiUrl } from './lib/platform';
+import { clearSessionApiKey } from './lib/api-key';
 import { scanClub, prepareSbc, type ClubScan } from './lib/club-scan';
-import { loadWorkspace, updateProtection } from './lib/sbc-api';
+import { loadWorkspace } from './lib/sbc-api';
 import { credits, type SolverReport } from './lib/sbc-report';
 import { fillSbc } from './lib/sbc-fill';
-import { scanVision, type VisionReport } from './lib/vision-scan';
+import { scanVision } from './lib/vision-scan';
+import { readLastClubAnalysis, recordActivity, type ClubAnalysis } from './lib/activity-log';
 
-const Diagnostics = lazy(() => import('./Diagnostics'));
-type ScanReport = {
-    observed: number;
-    identified: number;
-    pending: number;
-    loans: number;
-    complete: boolean;
-    inventory_updated: boolean;
-    protected?: number;
-    active_squad?: number;
-    protection_policy?: 'preserve' | 'active_squad';
-    categories?: Record<string, number>;
-    expected_revision: string;
-    ocr_readable?: number;
-};
-
+const analysisDate = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
+const olderThanDay = (observed: string, reference: string) =>
+    Date.parse(reference) - Date.parse(observed) > 24 * 60 * 60 * 1000;
 export default function App() {
-    const [api, setApi] = useState(DEFAULT_API_URL),
-        [key, setKey] = useState('');
-    const [budget, setBudget] = useState(5000),
-        [cap, setCap] = useState(1000);
+    const [api, setApi] = useState(DEFAULT_API_URL);
     const [busy, setBusy] = useState(false),
         [message, setMessage] = useState('Ouvre ton club ou un SBC dans la Web App EA.');
-    const [scan, setScan] = useState<ScanReport | null>(null);
+    const [scan, setScan] = useState<ClubScanResult | null>(null);
     const [scanMode, setScanMode] = useState<'vision' | 'html'>('html');
-    const [vision, setVision] = useState<VisionReport | null>(null);
-    const [authorization, setAuthorization] = useState(false);
     const [proposal, setProposal] = useState<SolverReport | null>(null);
-    const [tools, setTools] = useState<'diagnostics' | 'composition' | null>(null),
-        [ready, setReady] = useState(false);
+    const [lastAnalysis, setLastAnalysis] = useState<ClubAnalysis | null>(null);
+    const [ready, setReady] = useState(false);
     const current = useRef<AbortController | null>(null);
     useEffect(() => {
         loadApiUrl()
             .then(setApi)
             .catch(() => {})
             .finally(() => setReady(true));
+        readLastClubAnalysis()
+            .then((saved) => setLastAnalysis((latest) => latest ?? saved))
+            .catch(() => {});
         return () => {
             current.current?.abort();
             clearSessionApiKey();
         };
     }, []);
 
-    async function run(action: 'scan' | 'sbc' | 'basics' | 'authorize-sbc') {
+    function log(message: string) {
+        void recordActivity(message).catch(() => {});
+    }
+
+    async function saveAnalysis(message: string, complete: boolean) {
+        const analysis = { time: Date.now(), mode: scanMode, complete };
+        setLastAnalysis(analysis);
+        await recordActivity(message, analysis).catch(() => {});
+    }
+
+    async function run(action: 'scan' | 'sbc') {
         if (current.current) return;
         const controller = new AbortController();
         current.current = controller;
         setBusy(true);
         setProposal(null);
         setMessage('Connexion…');
+        log(
+            action === 'scan'
+                ? `Début du scan · ${scanMode === 'vision' ? 'vision + OCR' : 'HTML'}`
+                : 'Début du SBC · limites automatiques',
+        );
         try {
             const base = normalizeApiUrl(api);
             await authorizeApi(base);
-            setSessionApiKey(base, key);
-            await saveApiUrl(base);
-            await checkConnection(base, controller.signal);
-            let workspace = await loadWorkspace(base, controller.signal);
+            await checkConnection(base, controller.signal, () => {
+                setMessage('Démarrage du serveur local…');
+                log('Démarrage du serveur local');
+            });
+            const workspace = await loadWorkspace(base, controller.signal);
             if (workspace.mode !== 'local')
                 throw new Error('Les actions EA nécessitent un inventaire local réel.');
-            setAuthorization(
-                workspace.protection_policy !== 'active_squad' &&
-                    workspace.items.length > 0 &&
-                    workspace.items.every((c) => c.protected),
+            const available = workspace.items.filter((c) => !c.protected);
+            const estimated = available.filter((c) => c.value != null);
+            const oldEstimates = estimated.filter((c) =>
+                olderThanDay(c.observed_at, workspace.price_reference_at),
+            ).length;
+            log(
+                `Club · ${workspace.items.length} identifiées · ${workspace.items.length - available.length} protégées · ${available.length - estimated.length} sans prix · ${oldEstimates} avec estimation ancienne`,
             );
-            if (action === 'basics' || action === 'authorize-sbc') {
-                if (!Number.isSafeInteger(cap) || cap < 1)
-                    throw new Error('Choisir un plafond entier positif.');
-                const cards = workspace.items.filter(
-                    (c) =>
-                        c.protected &&
-                        !workspace.active_squad_keys?.includes(c.key) &&
-                        c.chemistry_kind === 'standard' &&
-                        c.value != null &&
-                        c.value <= cap,
-                );
-                // L'autorisation est explicite ; les cartes spéciales et les prix inconnus restent exclus.
-                for (const [i, card] of cards.entries()) {
-                    setMessage(`Autorisation des cartes de base : ${i + 1}/${cards.length}…`);
-                    workspace = await updateProtection(
-                        base,
-                        workspace,
-                        card.key,
-                        false,
-                        controller.signal,
-                    );
-                }
-                setMessage(
-                    `${cards.length} cartes de base sous ${credits(cap)} autorisées pour les prochains calculs.`,
-                );
-                if (cards.length) setAuthorization(false);
-                if (action === 'basics') return;
-            }
             if (action === 'scan') {
-                setVision(null);
                 setScan(null);
                 if (scanMode === 'vision') {
                     const report = await scanVision(base, controller.signal, setMessage);
-                    setVision(report);
-                    setAuthorization(false);
+                    setScan({ mode: 'vision', report });
                     setMessage(
-                        `${report.readings} lectures OCR uniques sauvegardées · ${report.captures} captures · ${report.complete ? 'navigation terminée' : 'parcours partiel'}.`,
+                        report.complete
+                            ? 'Analyse terminée. Inventaire SBC conservé.'
+                            : 'Analyse partielle. Inventaire SBC conservé.',
+                    );
+                    await saveAnalysis(
+                        `Scan vision · ${report.readings} lectures · ${report.identified} identifiées`,
+                        report.complete,
                     );
                     return;
                 }
@@ -140,7 +116,7 @@ export default function App() {
                     },
                     controller.signal,
                     15000,
-                )) as ScanReport;
+                )) as HtmlScanReport;
                 if (report.complete && report.identified) {
                     // Seule l'identification locale est automatique, jamais un échange EA.
                     report = (await requestJson(
@@ -157,74 +133,68 @@ export default function App() {
                         },
                         controller.signal,
                         15000,
-                    )) as ScanReport;
+                    )) as HtmlScanReport;
                 }
-                setScan(report);
-                if (report.inventory_updated)
-                    setAuthorization(
-                        report.protection_policy !== 'active_squad' &&
-                            (report.protected ?? report.identified) > 0,
-                    );
+                setScan({ mode: 'html', report });
+                await saveAnalysis(
+                    `Scan du club · ${report.observed} observées · ${report.identified} identifiées · ${report.pending} à vérifier · inventaire ${report.inventory_updated ? 'actualisé' : 'conservé'}`,
+                    report.complete,
+                );
                 setMessage(
                     report.inventory_updated
-                        ? `${report.observed} cartes enregistrées · ${report.active_squad ?? 0} joueurs de ton équipe protégés.`
-                        : `${report.observed} observations sauvegardées ; le club confirmé est conservé.`,
+                        ? 'Inventaire du club actualisé.'
+                        : 'Observations sauvegardées. Inventaire SBC conservé.',
                 );
             } else {
-                const result = await prepareSbc(
-                    base,
-                    workspace,
-                    budget,
-                    cap,
-                    controller.signal,
-                    setMessage,
+                const result = await prepareSbc(base, workspace, controller.signal, setMessage);
+                const { solution, selected_candidates: selected } = result.report;
+                const solved = solution.status === 'optimal' || solution.status === 'feasible';
+                log(
+                    solved
+                        ? `Composition · ${selected.filter((c) => c.owned).length} du club · ${selected.filter((c) => !c.owned).length} achats · ${credits(solution.purchase_cost)} à dépenser`
+                        : solution.status === 'infeasible'
+                          ? 'Calcul terminé · aucune composition avec les cartes disponibles'
+                          : 'Calcul arrêté · délai dépassé ou résultat indéterminé',
                 );
-                setProposal(result.report);
-                if (['optimal', 'feasible'].includes(result.report.solution.status)) {
+                if (solved) {
+                    setProposal(result.report);
                     if (workspace.items.length && workspace.items.every((c) => c.protected)) {
                         setMessage(
                             workspace.protection_policy === 'active_squad'
                                 ? 'Les cartes identifiées appartiennent à ton équipe active et restent protégées. Les achats proposés sont manuels.'
-                                : `Tes ${workspace.items.length} cartes sont bien enregistrées mais protégées. Autorise tes cartes de base ci-dessous pour utiliser le club. La proposition affichée utilise uniquement le marché.`,
+                                : `Tes ${workspace.items.length} cartes sont bien enregistrées mais protégées. Tu peux vérifier leurs protections dans les options de l’extension. Les achats proposés sont manuels.`,
                         );
                         return;
                     }
                     const count = await fillSbc(base, result, controller.signal, setMessage);
+                    setProposal(null);
+                    log(`Placement dans EA · ${count} joueurs placés`);
                     setMessage(
                         `${count} joueurs placés. Vérifie les conditions dans EA ; la validation reste manuelle.`,
                     );
                     return;
                 }
                 setMessage(
-                    result.report.solution.status === 'infeasible'
+                    solution.status === 'infeasible'
                         ? workspace.items.length && workspace.items.every((c) => c.protected)
-                            ? `Tes ${workspace.items.length} cartes sont protégées : le calcul utilise seulement des achats. Aucune équipe trouvée dans le catalogue actuel avec ${credits(budget)} de budget et ${credits(cap)} par carte. Autorise tes cartes de base ci-dessous, ou ajuste les limites.`
-                            : `Aucune équipe trouvée dans le catalogue actuel avec ${credits(budget)} de budget et ${credits(cap)} par carte. Vérifie les protections et les prix disponibles.`
+                            ? `Tes ${workspace.items.length} cartes sont protégées. Aucune équipe trouvée dans le catalogue actuel.`
+                            : 'Aucune équipe trouvée dans le catalogue actuel. Vérifie les protections et les prix disponibles.'
                         : 'Le calcul n’a pas trouvé de composition dans le temps imparti. Aucun joueur n’a été déplacé.',
                 );
             }
         } catch (error) {
-            setMessage(
-                controller.signal.aborted
-                    ? 'Opération arrêtée. Vérifie les cartes déjà placées dans EA.'
-                    : error instanceof Error
-                      ? error.message
-                      : 'Opération impossible.',
-            );
+            const failure = controller.signal.aborted
+                ? 'Opération arrêtée. Vérifie les cartes déjà placées dans EA.'
+                : error instanceof Error
+                  ? error.message
+                  : 'Opération impossible.';
+            setMessage(failure);
+            log(`Arrêt · ${failure}`);
         } finally {
             current.current = null;
             setBusy(false);
         }
     }
-    if (tools)
-        return (
-            <Suspense fallback={<p>Chargement…</p>}>
-                <button className="text-button" onClick={() => setTools(null)}>
-                    ← Retour
-                </button>
-                <Diagnostics initialReport={tools === 'composition' ? proposal : null} />
-            </Suspense>
-        );
     return (
         <main className="app-shell stadium-kit stadium-app quick-app">
             <header className="app-header stadium-header">
@@ -249,6 +219,17 @@ export default function App() {
                         l’inventaire utilisé pour remplir les SBC.
                     </p>
                 )}
+                {lastAnalysis && (
+                    <p className="field-hint last-club-analysis">
+                        Dernière analyse le{' '}
+                        <time dateTime={new Date(lastAnalysis.time).toISOString()}>
+                            {analysisDate.format(lastAnalysis.time)}
+                        </time>
+                        {' · '}
+                        {lastAnalysis.mode === 'vision' ? 'Vision + OCR' : 'HTML'}
+                        {lastAnalysis.complete === false && ' · parcours partiel'}
+                    </p>
+                )}
                 <div className="quick-actions">
                     <button
                         className="primary-button"
@@ -269,51 +250,25 @@ export default function App() {
                 <p role="status" className="quick-status">
                     {message}
                 </p>
-                {authorization && !busy && (
-                    <button
-                        className="primary-button authorize-button"
-                        onClick={() => run(proposal ? 'authorize-sbc' : 'basics')}
-                    >
-                        Autoriser mes cartes de base sous {credits(cap)}
-                        {proposal ? ' et remplir ce SBC' : ''}
-                    </button>
-                )}
                 {busy && (
                     <button className="text-button" onClick={() => current.current?.abort()}>
                         Arrêter
                     </button>
                 )}
-                {scan?.categories && (
-                    <p>
-                        {Object.entries(scan.categories)
-                            .map(([type, count]) => `${count} ${type}`)
-                            .join(' · ')}
-                    </p>
-                )}
-                {vision && (
-                    <p>
-                        Source : captures uniquement, sans lecture HTML. {vision.identified}{' '}
-                        lectures rapprochées du catalogue. Preuves enregistrées ; l’inventaire SBC
-                        est conservé.
-                    </p>
-                )}
+                {scan && <ClubScanSummary result={scan} />}
                 {proposal && (
                     <section className="panel">
-                        <h3>
-                            {['optimal', 'feasible'].includes(proposal.solution.status)
-                                ? 'Composition proposée'
-                                : 'Aucune composition disponible'}
-                        </h3>
-                        {['optimal', 'feasible'].includes(proposal.solution.status) && (
-                            <p>
-                                {proposal.selection_scope === 'club' ? 'Club uniquement · ' : ''}
-                                {proposal.selection_priority === 'rating_then_value'
-                                    ? 'Notes les plus basses · '
-                                    : ''}
-                                Achats : {credits(proposal.solution.purchase_cost)} · Valeur des
-                                cartes utilisées : {credits(proposal.solution.sacrifice_value)}
-                            </p>
-                        )}
+                        <h3>Composition proposée</h3>
+                        <p>
+                            {proposal.solution.purchase_cost === 0 ? 'Club uniquement · ' : ''}
+                            Achats : {credits(proposal.solution.purchase_cost)} · Valeur des cartes
+                            utilisées : {credits(proposal.solution.sacrifice_value)}
+                            {proposal.selected_candidates.some(
+                                (c) =>
+                                    c.owned &&
+                                    olderThanDay(c.observed_at, proposal.price_reference_at),
+                            ) && ' (estimation sur le dernier prix connu)'}
+                        </p>
                         <ul>
                             {(proposal.solution.assignments ?? []).map((a) => {
                                 const c = proposal.selected_candidates.find(
@@ -327,88 +282,8 @@ export default function App() {
                                 );
                             })}
                         </ul>
-                        {!busy && ['optimal', 'feasible'].includes(proposal.solution.status) && (
-                            <button className="text-button" onClick={() => setTools('composition')}>
-                                Voir la composition
-                            </button>
-                        )}
                     </section>
                 )}
-                <details className="quick-options">
-                    <summary>Options</summary>
-                    {scan && (
-                        <p>
-                            {scan.loans} prêts exclus · {Math.max(0, scan.pending - scan.loans)}{' '}
-                            versions absentes ou ambiguës dans le catalogue, exclues du calcul.{' '}
-                            {scan.identified} cartes identifiées.{' '}
-                            {scan.ocr_readable === 0
-                                ? 'Aucune carte lue par OCR sur ce passage ; données HTML uniquement.'
-                                : ''}
-                        </p>
-                    )}
-                    <label>
-                        Budget d’achat{' '}
-                        <input
-                            type="number"
-                            min="0"
-                            value={budget}
-                            disabled={busy}
-                            onChange={(e) => setBudget(Number(e.target.value))}
-                        />
-                    </label>
-                    <label>
-                        Valeur maximale par carte{' '}
-                        <input
-                            type="number"
-                            min="1"
-                            value={cap}
-                            disabled={busy}
-                            onChange={(e) => setCap(Number(e.target.value))}
-                        />
-                    </label>
-                    <button
-                        className="text-button"
-                        disabled={busy || !ready}
-                        onClick={() => run('basics')}
-                    >
-                        Autoriser les cartes de base sous ce plafond
-                    </button>
-                    <p className="field-hint">
-                        Une carte protégée est exclue du calcul. L’autorisation conserve le plafond
-                        de valeur. Cartes de base, rares comprises, avec un prix récent inférieur ou
-                        égal au plafond.
-                    </p>
-                    <label>
-                        Serveur{' '}
-                        <input
-                            type="url"
-                            value={api}
-                            disabled={busy}
-                            onChange={(e) => {
-                                setApi(e.target.value);
-                                setKey('');
-                                clearSessionApiKey();
-                            }}
-                        />
-                    </label>
-                    <label>
-                        Clé API, si demandée{' '}
-                        <input
-                            type="password"
-                            value={key}
-                            autoComplete="off"
-                            disabled={busy}
-                            onChange={(e) => setKey(e.target.value)}
-                        />
-                    </label>
-                    <button
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() => setTools('diagnostics')}
-                    >
-                        Diagnostic et protections des cartes
-                    </button>
-                </details>
             </div>
         </main>
     );

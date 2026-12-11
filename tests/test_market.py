@@ -10,11 +10,13 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from sbc_vision.sbc_engine.ocr import parse_requirements
 from sbc_vision.sbc_engine.players import (
     BASE_URL,
     ChromeFutbin,
     Futbin,
     import_catalog,
+    import_entities,
     import_file,
     import_readings,
     list_items,
@@ -142,6 +144,13 @@ def test_unknown_price_never_uses_another_market(raw_card, price):
     result = card(raw_card)
     assert result["prices"] == {"ps": 800, "pc": None}
     assert result["positions"] == ["CM", "CAM"]
+
+
+def test_published_item_score_as_text_is_available_for_matching(raw_card):
+    raw_card["statsCard"]["itemScore"] = "12450"
+    assert card(raw_card)["item_score"] == 12450
+    raw_card["itemScore"] = 18675
+    assert card(raw_card)["item_score"] is None
 
 
 def test_catalogue_preserves_short_names_and_supports_old_responses(raw_card):
@@ -276,6 +285,61 @@ def test_html_deduplication_and_last_page(monkeypatch):
         base_url=BASE_URL, transport=httpx.MockTransport(lambda _: httpx.Response(200, text=html))
     ) as http:
         assert Futbin(http).page(1) == ([900001], 4)
+
+
+def test_directory_import_reads_named_rules_without_any_local_cards(db, monkeypatch):
+    monkeypatch.setattr("sbc_vision.sbc_engine.players.time.sleep", lambda _: None)
+    entries = {
+        "/27/clubs": [
+            (8101, "Étoile du Port", 12),
+            (8102, "Union du Lac", 8),
+            (8103, "Étoile du Port", 0),
+            (8104, "Pays des Cèdres", 0),
+            (8105, "Racing fictif", 4),
+            (8106, "Racing fictif", 6),
+            (8107, "Archipel du Nord", 5),
+        ],
+        "/27/leagues": [(8201, "Ligue des Îles", 10)],
+        "/27/nations": [(8301, "Pays des Cèdres", 10), (8302, "Archipel du Nord", 8)],
+    }
+
+    def handler(request):
+        path = request.url.path
+        rows = "".join(
+            f'<tr data-filter-search-key="exemple"><td><a href="{path}/{i}/exemple">{name}</a>'
+            f'</td><td data-sorting="{count}">{count}</td></tr>'
+            for i, name, count in entries[path]
+        )
+        return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>")
+
+    with httpx.Client(base_url=BASE_URL, transport=httpx.MockTransport(handler)) as http:
+        source = Futbin(http)
+        assert import_entities(db, source) == {"club": 7, "league": 1, "nation": 2}
+        entries["/27/nations"].clear()
+        with pytest.raises(ValueError, match="Annuaire FUTBIN illisible"):
+            import_entities(db, source)
+
+    assert db.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 0
+    result = parse_requirements(
+        "Etoile du Port OU Union du Lac: Min. 1 Player\n"
+        "Ligue des Îles: Max. 2 joueurs\nPays des Cèdres: Min. 1 joueur\n"
+        "Nationalité : Pays des Cèdres OU Archipel du Nord: Min. 1 joueur",
+        db,
+        positions=["CM", "ST"],
+        market="pc",
+        budget=1000,
+    )
+    assert result["ready"], result["issues"]
+    assert [(r["metric"], r["op"], r["target"]) for r in result["challenge"]["conditions"]] == [
+        ("club", "min", [8101, 8102]),
+        ("league", "max", 8201),
+        ("nation", "min", 8301),
+        ("nation", "min", [8301, 8302]),
+    ]
+    ambiguous = parse_requirements(
+        "Racing fictif: Min. 1 Player", db, positions=["CM"], market="pc", budget=1000
+    )
+    assert not ambiguous["ready"] and "ambigu" in ambiguous["issues"][0]
 
 
 @pytest.mark.parametrize("status", [403, 429, 503])

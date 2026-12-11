@@ -63,7 +63,3 @@ export function requestUrl(base: string, path: string): string {
     }
     return `${base}${path}`;
 }
-
-export async function openWorkspace(): Promise<void> {
-    await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
-}

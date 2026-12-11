@@ -18,6 +18,7 @@ from .players import (
     Futbin,
     confirm_readings,
     import_catalog,
+    import_entities,
     import_file,
     import_readings,
     list_items,
@@ -32,10 +33,9 @@ from .solver import alternatives, greedy, recheck, shopping_list, solve, verific
 
 
 def run_import(args):
-    if args.max_price is not None and (args.ids or args.file or args.reading or args.scan):
-        raise ValueError("Le plafond de prix s'applique aux pages, pas aux lectures ou fichiers.")
-    if (args.ids or args.file or args.reading or args.scan) and args.quality != "all":
-        raise ValueError("Le filtre de qualité s'applique à l'index, pas aux IDs ou aux fichiers.")
+    targeted = args.ids or args.file or args.reading or args.scan or args.entities
+    if targeted and (args.max_price is not None or args.quality != "all"):
+        raise ValueError("Le plafond de prix et la qualité s'appliquent aux pages de cartes.")
     if args.pages < 1 or args.max_age < 0 or (args.ids and min(args.ids) < 1):
         raise ValueError("Pages et identifiants positifs ; durée du cache positive ou nulle.")
     with closing(open_database(args.db or "data/processed/futbin_fc27.sqlite3")) as db:
@@ -50,6 +50,13 @@ def run_import(args):
         ) as http:
             provider = ChromeFutbin if args.browser else Futbin
             source = provider(http, float(os.getenv("FUTBIN_MIN_INTERVAL_SECONDS", "2")))
+            if args.entities:
+                counts = import_entities(db, source)
+                print(
+                    f"Annuaire FUTBIN FC 27 : {counts['club']} clubs, {counts['league']} ligues, "
+                    f"{counts['nation']} nationalités."
+                )
+                return 0
             if args.reading or args.scan:
                 document = json.loads((args.reading or args.scan).read_text())
                 if args.scan:
@@ -398,6 +405,11 @@ def main(argv=None):
     )
     imports = market.add_mutually_exclusive_group()
     imports.add_argument("--ids", type=int, nargs="+")
+    imports.add_argument(
+        "--entities",
+        action="store_true",
+        help="Actualiser les clubs, ligues et nationalités FC 27.",
+    )
     imports.add_argument("--file", type=Path, help="Export JSON normalisé, sans accès réseau.")
     imports.add_argument("--reading", type=Path, help="Chercher les cartes d'un rapport OCR.")
     imports.add_argument(

@@ -85,6 +85,52 @@ def test_specific_ids_and_named_targets_require_catalogue_evidence(setup):
     assert parsed("Nation France: Min 2", db, ["CM", "ST"])["ready"]
 
 
+def test_named_alternatives_count_players_across_clubs_and_apply_the_nation_quota(setup):
+    db, pool = setup
+    names = [(51, "Chelsea"), (52, "Liverpool"), (53, "Autre club fictif")]
+    rows = db.execute("SELECT id, data FROM cards ORDER BY id LIMIT 3").fetchall()
+    for row, (club_id, club_name) in zip(rows, names, strict=True):
+        card = json.loads(row["data"])
+        card.update(club_id=club_id, club_name=club_name, nation_id=54, nation_name="England")
+        db.execute("UPDATE cards SET data=? WHERE id=?", (json.dumps(card), row["id"]))
+
+    report = parsed(
+        "Chelsea OR Liverpool: Min. 2 Players\nEngland: Min. 3 Players",
+        db,
+        ["CM", "ST", "GK"],
+    )
+    assert report["ready"], report["issues"]
+    challenge = Challenge.model_validate(report["challenge"])
+    assert [(rule.metric, rule.target) for rule in challenge.conditions] == [
+        ("club", [51, 52]),
+        ("nation", 54),
+    ]
+    cards = [
+        card.model_copy(
+            update={
+                "base_id": i + 1,
+                "club_id": club_id,
+                "nation_id": 54,
+                "value": 100,
+                "protected": False,
+            }
+        )
+        for i, (card, (club_id, _)) in enumerate(zip(pool[:3], names, strict=True))
+    ]
+    result = solve(challenge, cards)
+    assert result.status == "optimal"
+    assert [check["actual"] for check in verification(challenge, cards, result)["checks"][:2]] == [
+        2,
+        3,
+    ]
+    for change in ({"club_id": 53}, {"nation_id": 55}):
+        incomplete = [cards[0].model_copy(update=change), *cards[1:]]
+        assert validate(challenge, incomplete, result.assignments)
+        assert solve(challenge, incomplete).status == "infeasible"
+    for label in ("Chelsea OR Club inconnu", "Chelsea OR England"):
+        assert not parsed(f"{label}: Min. 2 Players", db, ["CM", "ST"])["ready"]
+
+
 def test_low_confidence_on_any_condition_blocks_solving(setup):
     db, _ = setup
     report = {

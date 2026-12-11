@@ -2,16 +2,18 @@
 
 import json
 import re
+import subprocess
 import unicodedata
 from collections import defaultdict
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 
 import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
-from .models import CardReading, Challenge, Condition, OcrInput
-from .players import BASE_STATS, find_candidates, normalize_name
+from .models import STATS_UNCERTAIN, CardReading, Challenge, Condition, OcrInput
+from .players import BASE_STATS, find_candidates, find_vision_candidates, normalize_name
 
 POSITIONS = {
     "G": "GK",
@@ -52,7 +54,358 @@ def ocr_words(image, *, lang, scale, psm=11, x=0, y=0, digits=False):
     ]
 
 
-def read_regions(path, spec: OcrInput, *, lang="eng", words=None) -> list[dict]:
+def retry_club_rating(image, box, lang):
+    # Deux segmentations doivent s'accorder sur les deux chiffres.
+    crop = ImageOps.autocontrast(image.crop((box.x, box.y, box.x + box.width, box.y + box.height)))
+    if ImageStat.Stat(crop).median[0] < 128:
+        crop = ImageOps.invert(crop)
+    crop = crop.resize((box.width * 3, box.height * 3), Image.Resampling.LANCZOS)
+
+    def read(source, psm):
+        return ocr_words(
+            ImageOps.expand(source, border=18, fill=255),
+            lang=lang,
+            scale=3,
+            psm=psm,
+            x=box.x - 6,
+            y=box.y - 6,
+            digits=True,
+        )
+
+    word = read(crop, 8)
+    if len(word) != 1 or not re.fullmatch(r"[1-9]\d", word[0]["text"]):
+        return []
+    for source in (crop, crop.point(lambda pixel: 0 if pixel < 135 else 255)):
+        match = read(source, 7)
+        if len(match) == 1 and match[0]["text"] == word[0]["text"]:
+            best = max((match, word), key=lambda result: result[0]["confidence"])
+            if best[0]["confidence"] >= 0.75:
+                return best
+    return []
+
+
+def retry_club_rating_glyphs(image, box, lang):
+    """Isoler deux chiffres alignés lorsque le décor gêne la lecture de la note."""
+    import cv2
+    import numpy as np
+
+    w, h = box.width, box.height
+    x, y = max(0, box.x - round(0.12 * w)), max(0, box.y - round(0.24 * h))
+    right = min(image.width, box.x + w + round(0.12 * w))
+    crop = np.asarray(image.crop((x, y, right, box.y + h)))
+    _, binary = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    votes = defaultdict(dict)
+    for mask in (
+        binary,
+        255 - binary,
+        np.uint8(crop < 90) * 255,
+        np.uint8(crop > 220) * 255,
+        np.uint8(crop > 170) * 255,
+    ):
+        _, labels, components, _ = cv2.connectedComponentsWithStats(mask)
+        digits = sorted(
+            (left, top, width, height, index)
+            for index, (left, top, width, height, area) in enumerate(components[1:], 1)
+            if 0.51 * h <= height <= 1.13 * h
+            and 0.13 * w <= width <= 0.53 * w
+            and 0.16 * width * height < area < 0.90 * width * height
+            and top + height < mask.shape[0]
+            and left >= (box.x - x) / 4
+        )
+        for (left, top, width, height, first), (second_x, second_y, sw, sh, second) in zip(
+            digits, digits[1:], strict=False
+        ):
+            if (
+                not -0.08 * w <= second_x - left - width <= 0.22 * w
+                or abs(top + height - second_y - sh) > 0.16 * h
+                or abs(height - sh) > 0.22 * h
+            ):
+                continue
+            top_edge, bottom = min(top, second_y), max(top + height, second_y + sh)
+
+            def read(mask, psm, dx, dy):
+                glyphs = Image.fromarray(np.uint8(mask) * 255)
+                enlarged = ImageOps.expand(
+                    glyphs.resize((glyphs.width * 4, glyphs.height * 4), Image.Resampling.LANCZOS),
+                    border=12,
+                    fill=255,
+                )
+                return ocr_words(
+                    enlarged,
+                    lang=lang,
+                    scale=4,
+                    psm=psm,
+                    x=x + dx - 3,
+                    y=y + dy - 3,
+                    digits=True,
+                )
+
+            numbers = labels[top_edge:bottom, left : second_x + sw]
+            reads = [
+                read((numbers != first) & (numbers != second), psm, left, top_edge)
+                for psm in (7, 8)
+            ]
+            for result in reads:
+                if (
+                    len(result) == 1
+                    and re.fullmatch(r"[1-9]\d", result[0]["text"])
+                    and result[0]["confidence"] >= 0.65
+                ):
+                    evidence = np.uint8((numbers == first) | (numbers == second)).tobytes()
+                    confirmed = votes[result[0]["text"]]
+                    if evidence not in confirmed or (
+                        result[0]["confidence"] > confirmed[evidence][0]["confidence"]
+                    ):
+                        confirmed[evidence] = result
+            if (
+                all(
+                    len(words) == 1 and re.fullmatch(r"[1-9]\d", words[0]["text"])
+                    for words in reads
+                )
+                and reads[0][0]["text"] == reads[1][0]["text"]
+            ):
+                best = max(reads, key=lambda words: words[0]["confidence"])
+                if best[0]["confidence"] >= 0.75:
+                    return best
+            # Deux chiffres voisins peuvent être fusionnés par Tesseract, même s'ils sont séparés.
+            a = read(labels[top : top + height, left : left + width] != first, 10, left, top)
+            b = read(
+                labels[second_y : second_y + sh, second_x : second_x + sw] != second,
+                10,
+                second_x,
+                second_y,
+            )
+            if (
+                len(a) == len(b) == 1
+                and re.fullmatch(r"[1-9]", a[0]["text"])
+                and re.fullmatch(r"[0-9]", b[0]["text"])
+                and min(a[0]["confidence"], b[0]["confidence"]) >= 0.85
+            ):
+                return [
+                    {
+                        **a[0],
+                        "text": a[0]["text"] + b[0]["text"],
+                        "confidence": min(a[0]["confidence"], b[0]["confidence"]),
+                        "width": float(second_x + sw - left),
+                        "height": float(bottom - top_edge),
+                    }
+                ]
+    if len(votes) == 1:
+        masks = next(iter(votes.values()))
+        if len(masks) >= 2:
+            best = max(masks.values(), key=lambda words: words[0]["confidence"])
+            if best[0]["confidence"] >= 0.88:
+                return best
+    return []
+
+
+def retry_club_name(image, box, lang):
+    """Relire les lettres claires et écarter un pictogramme séparé à leur droite."""
+    import cv2
+    import numpy as np
+
+    crop = np.asarray(image.crop((box.x, box.y, box.x + box.width, box.y + box.height)))
+    _, _, components, _ = cv2.connectedComponentsWithStats(np.uint8(crop > 200))
+    glyphs = sorted(
+        (x, y, w, h)
+        for x, y, w, h, area in components[1:]
+        if h >= box.height * 0.35 and area >= h * h * 0.06
+    )
+    for i, (x, _, w, h) in enumerate(glyphs[1:], 1):
+        earlier = glyphs[:i]
+        letter_height = np.median([letter[3] for letter in earlier])
+        if (
+            0.78 * h <= w <= 1.18 * h
+            and w >= 0.96 * letter_height
+            and h >= 1.07 * letter_height
+            and x > max(left + width for left, _, width, _ in earlier) + 1
+        ):
+            crop = crop[:, :x]
+            break
+    readings = defaultdict(list)
+    for threshold, scale in ((190, 2), (218, 2), (237, 3)):
+        tile = Image.fromarray(np.uint8(crop < threshold) * 255)
+        tile = ImageOps.expand(
+            tile.resize((tile.width * scale, tile.height * scale), Image.Resampling.LANCZOS),
+            border=12,
+            fill=255,
+        )
+        words = ocr_words(
+            tile, lang=lang, scale=scale, psm=7, x=box.x - 12 / scale, y=box.y - 12 / scale
+        )
+        letters = [word for word in words if any(c.isalpha() for c in word["text"])]
+        if letters:
+            readings[normalize_name(" ".join(w["text"] for w in letters))].append(letters)
+    return max(
+        (words for sources in readings.values() if len(sources) >= 2 for words in sources),
+        key=lambda words: min(word["confidence"] for word in words),
+        default=[],
+    )
+
+
+@cache
+def latin_model_available():
+    # pytesseract filtre les identifiants contenant le séparateur des modèles de script.
+    try:
+        languages = subprocess.run(
+            [pytesseract.pytesseract.tesseract_cmd, "--list-langs"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "script/Latin" in languages.stdout.splitlines()
+
+
+def retry_club_rating_color(image, box, lang):
+    """Isoler les chiffres blancs ou dorés des fonds de cartes spéciales."""
+    import cv2
+    import numpy as np
+
+    x, y = max(0, box.x - 2), max(0, box.y - 2)
+    pixels = np.asarray(image.crop((x, y, box.x + box.width, box.y + box.height)))
+    red, green, blue = pixels.astype(np.int16).transpose(2, 0, 1)
+    hue, saturation, value = cv2.cvtColor(pixels, cv2.COLOR_RGB2HSV).transpose(2, 0, 1)
+    masks = (
+        (red > 165) & (green > 135) & (red - blue > 25) & (green - blue > 22),
+        (hue > 17) & (hue < 39) & (saturation > 34) & (value > 190),
+        (red > 205) & (green > 205) & (blue > 205),
+        (saturation < 65) & (value > 208),
+        value > 239,
+    )
+    readings = defaultdict(list)
+    for mask in masks:
+        if not np.any(mask):
+            continue
+        tile = Image.fromarray(np.uint8(~mask) * 255)
+        for scale in (2, 4):
+            crop = ImageOps.expand(
+                tile.resize((tile.width * scale, tile.height * scale), Image.Resampling.LANCZOS),
+                border=12,
+                fill=255,
+            )
+            words = ocr_words(
+                crop,
+                lang=lang,
+                scale=scale,
+                psm=7,
+                x=x - 12 / scale,
+                y=y - 12 / scale,
+                digits=True,
+            )
+            if (
+                len(words) == 1
+                and re.fullmatch(r"[1-9]\d", words[0]["text"])
+                and words[0]["confidence"] >= 0.85
+            ):
+                readings[words[0]["text"]].append(words)
+                break
+    if len(readings) == 1:
+        agreeing = next(iter(readings.values()))
+        if len(agreeing) >= 2:
+            return max(agreeing, key=lambda words: words[0]["confidence"])
+    return []
+
+
+def retry_club_rating_line(image, box, lang):
+    top = max(0, box.y - 2)
+    bottom = min(image.height, box.y + box.height + round(box.height * 0.08))
+    crop = ImageOps.autocontrast(image.crop((box.x, top, box.x + box.width, bottom)))
+    if ImageStat.Stat(crop).median[0] < 128:
+        crop = ImageOps.invert(crop)
+    crop = ImageOps.expand(
+        crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS),
+        border=24,
+        fill=255,
+    )
+    votes = defaultdict(list)
+    for psm in (6, 8, 13):
+        words = ocr_words(crop, lang=lang, scale=4, psm=psm, x=box.x - 6, y=top - 6, digits=True)
+        if len(words) == 1 and re.fullmatch(r"[1-9]\d", words[0]["text"]):
+            votes[words[0]["text"]].append(words)
+    if len(votes) == 1:
+        agreeing = next(iter(votes.values()))
+        if len(agreeing) >= 2:
+            best = max(agreeing, key=lambda words: words[0]["confidence"])
+            if best[0]["confidence"] >= 0.75:
+                return best
+    return []
+
+
+def club_stat_line(image, box, words, lang):
+    groups = (list(BASE_STATS)[:6], list(BASE_STATS)[6:])
+    middle = box.y + round(box.height * 0.51)
+    labels = set(" ".join(w["text"].upper() for w in words).split())
+    group = max(groups, key=lambda group: len(set(group) & labels))
+    if len(set(group) & labels) < 4:
+        strip = image.crop((box.x, box.y, box.x + box.width, middle))
+        strip = ImageOps.autocontrast(strip).resize((strip.width * 2, strip.height * 2))
+        labels = set(
+            " ".join(
+                word["text"].upper() for word in ocr_words(strip, lang=lang, scale=2, psm=7)
+            ).split()
+        )
+        group = max(groups, key=lambda group: len(set(group) & labels))
+    if len(set(group) & labels) < 3 or len(set(groups[0]) & labels) == len(set(groups[1]) & labels):
+        return None
+
+    # Les chiffres blancs se lisent séparément des petits intitulés gris.
+    bottom = box.y + round(box.height * 0.96)
+    tile = image.crop((box.x, middle, box.x + box.width, bottom))
+
+    def read(tile, threshold, scale, left, psm=7):
+        patch = ImageOps.expand(
+            tile.point([255] * threshold + [0] * (256 - threshold)).resize(
+                (tile.width * scale, tile.height * scale), Image.Resampling.LANCZOS
+            ),
+            border=12,
+            fill=255,
+        )
+        return ocr_words(
+            patch, lang=lang, scale=scale, psm=psm, x=left - 12 / scale, y=middle - 12 / scale
+        )
+
+    passes = [read(tile, threshold, scale, box.x) for threshold, scale in ((165, 2), (205, 3))]
+    results = []
+    for cell in range(6):
+        readings = [row[cell] for row in passes if len(row) == 6]
+        reliable = stat_cell(readings)
+        if reliable is None:
+            left = round(cell * box.width * 0.158)
+            crop = tile.crop((left, 0, left + round(box.width * 0.15), tile.height))
+            for threshold, scale, mode in ((165, 3, 7), (190, 4, 8)):
+                seen = read(crop, threshold, scale, box.x + left, mode)
+                if len(seen) == 1:
+                    readings.extend(seen)
+            reliable = stat_cell(readings)
+        if reliable is None:
+            return None
+        results.append(reliable)
+    return group, results
+
+
+def stat_cell(words):
+    numbers = defaultdict(list)
+    for word in words:
+        if re.fullmatch(r"\d{1,2}", word["text"]):
+            numbers[word["text"]].append(word)
+    ranked = sorted(
+        numbers.values(),
+        key=lambda votes: (len(votes), max(w["confidence"] for w in votes)),
+        reverse=True,
+    )
+    if not ranked:
+        return None
+    best = max(ranked[0], key=lambda word: word["confidence"])
+    cutoff = 0.45 if len(ranked[0]) >= 2 else 0.82
+    if best["confidence"] >= cutoff and (len(ranked) == 1 or len(ranked[0]) > len(ranked[1])):
+        return best
+    return None
+
+
+def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=False) -> list[dict]:
     with Image.open(path) as image:
         for region in spec.regions:
             box = region.bbox
@@ -60,6 +413,7 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None) -> list[dict]:
                 raise ValueError(f"Région hors de l'image : {region.element_id}/{region.field}.")
         # Premier passage global ; les petits champs incertains sont ensuite relus isolément.
         original = ImageOps.grayscale(image)
+        color = image.convert("RGB") if club_vision else None
         prepared = ImageOps.autocontrast(original).resize(
             (image.width * 2, image.height * 2), Image.Resampling.LANCZOS
         )
@@ -154,6 +508,45 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None) -> list[dict]:
                 selected, lines, method = retry, defaultdict(list), "region"
                 for word in retry:
                     lines[word["line"]].append(word["text"])
+        if (
+            club_vision
+            and region.field == "rating"
+            and (
+                len(selected) != 1
+                or not re.fullmatch(r"[1-9]\d", selected[0]["text"])
+                or selected[0]["confidence"] < 0.75
+            )
+            and (
+                retry := retry_club_rating(original, box, lang)
+                or retry_club_rating_glyphs(original, box, lang)
+                or retry_club_rating_line(original, box, lang)
+                or retry_club_rating_color(color, box, lang)
+            )
+        ):
+            selected, method = retry, "region"
+            lines = {retry[0]["line"]: [retry[0]["text"]]}
+        if (
+            club_vision
+            and region.field == "name"
+            and min((w["confidence"] for w in selected), default=0) < 0.75
+        ):
+            languages = [lang]
+            if "script/Latin" not in lang.split("+") and latin_model_available():
+                languages.append("script/Latin")
+            for language in languages:
+                retry = retry_club_name(original, box, language)
+                if min((w["confidence"] for w in retry), default=0) >= 0.75:
+                    selected, method = retry, "region"
+                    lines = {retry[0]["line"]: [w["text"] for w in retry]}
+                    break
+        if (
+            club_vision
+            and region.field == "stats"
+            and (retry := club_stat_line(original, box, selected, lang))
+        ):
+            labels, selected = retry
+            method = "stat-columns"
+            lines = {0: labels, 1: [word["text"] for word in selected]}
         results.append(
             {
                 "element_id": region.element_id,
@@ -168,11 +561,14 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None) -> list[dict]:
     return results
 
 
-def analyze(path, spec: OcrInput, db, *, lang="eng", minimum=0.75, regions=None) -> dict:
+def analyze(
+    path, spec: OcrInput, db, *, lang="eng", minimum=0.75, regions=None, club_vision=False
+) -> dict:
     if not 0 <= minimum <= 1:
         raise ValueError("Le seuil de confiance doit être compris entre 0 et 1.")
     # Un passage OCR existant peut être réutilisé, sans relire l'image.
-    regions = read_regions(path, spec, lang=lang) if regions is None else regions
+    if regions is None:
+        regions = read_regions(path, spec, lang=lang, club_vision=club_vision)
     grouped = defaultdict(dict)
     for region in regions:
         if region["field"] in {"name", "rating", "position", "stats", "item_score"}:
@@ -190,7 +586,8 @@ def analyze(path, spec: OcrInput, db, *, lang="eng", minimum=0.75, regions=None)
             # Retirer la ponctuation d'un pictogramme final ; le texte OCR brut reste dans regions.
             while name and not name[-1].isalpha():
                 name = name[:-1]
-            if not any(c.isalpha() for c in name) or not re.fullmatch(r"[1-9]\d?", rating):
+            rating_pattern = r"[1-9]\d" if club_vision else r"[1-9]\d?"
+            if not any(c.isalpha() for c in name) or not re.fullmatch(rating_pattern, rating):
                 issues.append("Le nom ou la note doit être relu.")
             else:
                 values = {
@@ -205,19 +602,27 @@ def analyze(path, spec: OcrInput, db, *, lang="eng", minimum=0.75, regions=None)
                 position = fields.get("position")
                 if position and position["confidence"] >= minimum:
                     value = position["text"].strip().upper()
+                    if club_vision:
+                        match = re.fullmatch(r"([A-Z]{2,3})(?:\s*[^\w]+)?", value)
+                        value = match[1] if match else ""
                     values["position"] = POSITIONS.get(value, value)
+                    if not value:
+                        values.pop("position")
                 stats = fields.get("stats")
                 if stats:
                     # Les six intitulés et leurs valeurs doivent être lisibles, dans cet ordre.
                     tokens = stats["text"].upper().split()
                     labels, numbers = tokens[:6], tokens[6:]
                     if (
-                        stats["confidence"] < minimum
+                        (
+                            stats["confidence"] < minimum
+                            and not (club_vision and stats.get("method") == "stat-columns")
+                        )
                         or len(numbers) != 6
                         or labels not in [list(BASE_STATS)[:6], list(BASE_STATS)[6:]]
                         or any(not re.fullmatch(r"\d{1,2}", n) for n in numbers)
                     ):
-                        issues.append("Statistiques à relire.")
+                        issues.append(STATS_UNCERTAIN)
                     else:
                         values["stats"] = dict(zip(labels, map(int, numbers), strict=True))
                         values["confidence"] = min(values["confidence"], stats["confidence"])
@@ -234,7 +639,11 @@ def analyze(path, spec: OcrInput, db, *, lang="eng", minimum=0.75, regions=None)
                     except ValueError:
                         issues.append("Item Score à relire.")
                 reading = CardReading.model_validate(values)
-        candidates = find_candidates(db, reading) if reading and not issues else []
+        candidates = (
+            (find_vision_candidates if club_vision else find_candidates)(db, reading)
+            if reading and (not issues or (club_vision and issues == [STATS_UNCERTAIN]))
+            else []
+        )
         cards.append(
             {
                 "element_id": element_id,
@@ -267,20 +676,71 @@ def number(text):
     return int(value.replace(",", "").replace(".", ""))
 
 
-def resolve_target(db, label, field):
-    if re.fullmatch(r"(?:id\s*)?#?\d+", label):
-        return int(re.sub(r"\D", "", label))
-    if not normalize_name(label):
-        raise ValueError("Nom de pays, ligue ou club illisible.")
-    matches = {
-        card[f"{field}_id"]
-        for row in db.execute("SELECT data FROM cards")
-        if normalize_name((card := json.loads(row["data"])).get(f"{field}_name") or "")
-        == normalize_name(label)
-    }
-    if len(matches) != 1:
-        raise ValueError(f"{field} « {label} » absent ou ambigu dans le catalogue.")
-    return matches.pop()
+def catalogue_targets(db):
+    targets, populated = defaultdict(set), defaultdict(set)
+    for kind, identifier, name, count in db.execute(
+        "SELECT kind, id, name, player_count FROM catalogue_entities"
+    ):
+        key = normalize_name(name)
+        targets[key].add((kind, identifier))
+        if count:
+            populated[key].add((kind, identifier))
+    for row in db.execute("SELECT data FROM cards"):
+        card = json.loads(row["data"])
+        for field in ("nation", "league", "club"):
+            name, identifier = card.get(f"{field}_name"), card.get(f"{field}_id")
+            if name and identifier:
+                key = normalize_name(name)
+                targets[key].add((field, identifier))
+                populated[key].add((field, identifier))
+    return targets, populated
+
+
+def resolve_targets(label, catalogue):
+    targets, populated = catalogue
+
+    def lookup(name, field=None):
+        key = normalize_name(name)
+        matches = {t for t in targets.get(key, ()) if field is None or t[0] == field}
+        # Le fournisseur liste aussi des homonymes sans aucune carte Ultimate Team.
+        return (matches & populated.get(key, set())) or matches
+
+    if matches := lookup(label):
+        if len(matches) == 1:
+            return next(iter(matches))
+        raise ValueError(f"Nom « {label} » ambigu dans le catalogue.")
+
+    options = []
+    for name in re.split(r"\s+(?:or|ou)\s+", label, flags=re.I):
+        matches = lookup(name)
+        if not matches and (
+            explicit := re.fullmatch(
+                r"(nation|pays|nationalit[eé]|league|ligue|club)(?:\s*:\s*|\s+)(.+)", name, re.I
+            )
+        ):
+            kind, value = explicit.groups()
+            field = {"club": "club", "league": "league", "ligue": "league"}.get(
+                kind.lower(), "nation"
+            )
+            if re.fullmatch(r"(?:id\s*)?#?\d+", value, re.I):
+                matches = {(field, int(re.sub(r"\D", "", value)))}
+            else:
+                matches = lookup(value, field)
+        if not matches:
+            raise ValueError(f"Nom « {name} » absent du catalogue.")
+        options.append(matches)
+    fields = set.intersection(*({field for field, _ in matches} for matches in options))
+    if not fields:
+        raise ValueError(f"Alternative entre types de critères différents : {label}")
+    if len(fields) == 1:
+        field = fields.pop()
+        choices = [
+            {identifier for kind, identifier in matches if kind == field} for matches in options
+        ]
+        if all(len(ids) == 1 for ids in choices):
+            ids = sorted(set.union(*choices))
+            return field, ids[0] if len(ids) == 1 else ids
+    raise ValueError(f"Nom « {label} » ambigu dans le catalogue.")
 
 
 def parse_requirements(text, db, *, positions, market, budget):
@@ -289,9 +749,9 @@ def parse_requirements(text, db, *, positions, market, budget):
         "players": ["number of players", "number of players in the squad", "nombre de joueurs"],
         "rating": ["player rating", "minimum ovr", "note individuelle", "note des joueurs"],
         "rare": ["rare players", "joueurs rares", "cartes rares"],
-        "nations": ["nationalities", "nationalites", "countries regions"],
+        "nations": ["nationalities", "nationalities in squad", "nationalites", "countries regions"],
         "leagues": ["leagues", "leagues in squad", "ligues", "championnats"],
-        "clubs": ["clubs"],
+        "clubs": ["clubs", "clubs in squad"],
         "same_nation": [
             "players from the same nation",
             "players from the same countries regions",
@@ -305,6 +765,7 @@ def parse_requirements(text, db, *, positions, market, budget):
     }
     names = {normalize_name(label): key for key, values in labels.items() for label in values}
     rules, issues, progress, card_level, card_level_op = [], [], 0, None, "exact"
+    catalogue = None
     positions = [POSITIONS.get(p.strip().upper(), p.strip().upper()) for p in positions]
     if any(p not in set(POSITIONS.values()) | {"CF", "LWB", "RWB", "LF", "RF"} for p in positions):
         issues.append("Un poste doit être relu.")
@@ -325,7 +786,7 @@ def parse_requirements(text, db, *, positions, market, budget):
             source_text = line
             # « Silver: Min. 5 Players » compte les argent, sans imposer cette qualité à tous.
             count = re.fullmatch(
-                r"(gold|silver|bronze|or|argent)\s*:\s*(.+?)\s+(?:players|joueurs)", line, re.I
+                r"(gold|silver|bronze|or|argent)\s*:\s*(.+?)\s+(?:players?|joueurs?)", line, re.I
             )
             if count:
                 level = {"or": "gold", "argent": "silver"}.get(count[1].lower(), count[1].lower())
@@ -353,7 +814,7 @@ def parse_requirements(text, db, *, positions, market, budget):
             match = re.fullmatch(
                 r"(.+?)(?:\s*:\s*|\s+(?=(?:min|max|exact)))"
                 r"(?:(min(?:imum)?|max(?:imum)?|exact(?:ly|ement)?)\.?\s*)?"
-                r"([\d .,]+(?:[kKmM])?(?:\s*/\s*[\d .,]+)?)",
+                r"([\d .,]+(?:[kKmM])?(?:\s*/\s*[\d .,]+)?)(?:\s+(?:players?|joueurs?))?",
                 line,
                 re.I,
             )
@@ -374,7 +835,6 @@ def parse_requirements(text, db, *, positions, market, budget):
             if metric == "item_score":
                 op = "min" if operator is None else op
             if metric is None:
-                target_match = re.fullmatch(r"(nation|pays|league|ligue|club)\s+(.+)", label, re.I)
                 rated = re.fullmatch(
                     r"(?:players rated|joueurs de note)\s+(\d+)\s*(?:or higher|minimum|\+)?",
                     label,
@@ -383,10 +843,6 @@ def parse_requirements(text, db, *, positions, market, budget):
                 quality = normalize_name(label)
                 if rated:
                     metric, target = "rated", int(rated[1])
-                elif target_match:
-                    kind, value = target_match.groups()
-                    metric = {"pays": "nation", "ligue": "league"}.get(kind.lower(), kind.lower())
-                    target = resolve_target(db, value, metric)
                 elif quality in {
                     "goldplayers",
                     "joueursor",
@@ -404,7 +860,9 @@ def parse_requirements(text, db, *, positions, market, budget):
                         )
                     )
                 else:
-                    raise ValueError(f"Condition non prise en charge : {line}")
+                    if catalogue is None:
+                        catalogue = catalogue_targets(db)
+                    metric, target = resolve_targets(label, catalogue)
             if operator is None and metric not in {"players", "item_score"}:
                 raise ValueError(f"Minimum, maximum ou valeur exacte à confirmer : {line}")
             rules.append(

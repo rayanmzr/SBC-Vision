@@ -115,12 +115,12 @@ async function run(maxFrames?: number) {
 it('parcourt previous, défilement et next depuis le JSON vision, sans injecter de lecteur HTML', async () => {
     frames = [
         { controls: { previous: control, next: control } },
-        { controls: { next: control } },
-        { controls: { next: control } },
-        { controls: { next: control } },
-        {},
-        {},
-        {},
+        { controls: { next: control }, screen_hash: 'c'.repeat(64) },
+        { controls: { next: control }, screen_hash: 'c'.repeat(64) },
+        { controls: { next: control }, screen_hash: 'c'.repeat(64) },
+        { screen_hash: 'd'.repeat(64) },
+        { screen_hash: 'd'.repeat(64) },
+        { screen_hash: 'd'.repeat(64) },
     ];
     const result = await run();
     expect(result.complete).toBe(true);
@@ -157,6 +157,23 @@ it('conserve un relevé partiel lorsque le budget de captures est atteint', asyn
     expect(result.captures).toBe(3);
 });
 
+it('termine un parcours de plus de 120 captures', async () => {
+    frames = Array.from({ length: 131 }, (_, i) => ({
+        screen_hash: Math.min(i, 129).toString(16).padStart(64, '0'),
+    }));
+    const result = await run();
+    expect(result.complete).toBe(true);
+    expect(result.captures).toBe(131);
+});
+
+it('sauvegarde le passage partiel si la page suivante répète la même liste', async () => {
+    frames = Array.from({ length: 4 }, () => ({ controls: { next: control } }));
+    const result = await run();
+    expect(result.complete).toBe(false);
+    expect(result.captures).toBe(4);
+    expect(execute).toHaveBeenCalledTimes(3);
+});
+
 it('interdit l’action si le document ou sa géométrie change après la capture', async () => {
     vi.mocked(activeContext)
         .mockResolvedValueOnce(context)
@@ -177,8 +194,30 @@ it('ne clique pas si les pixels du bouton ont changé, même avec une liste iden
     expect(execute).not.toHaveBeenCalled();
 });
 
+it('ouvre le club puis la liste après les écrans de chargement', async () => {
+    frames = [
+        { scene: 'other', list_bbox: null, controls: { club: control } },
+        { scene: 'other', list_bbox: null, controls: { club: control } },
+        { scene: 'club', list_bbox: null },
+        { scene: 'club', list_bbox: null, controls: { players: control } },
+        { scene: 'other', list_bbox: null },
+        {},
+        {},
+        {},
+    ];
+    expect((await run()).complete).toBe(true);
+    const saved = JSON.parse(String(vi.mocked(requestJson).mock.calls.at(-1)![2]?.body));
+    expect(saved.actions.map((a: { action: string }) => a.action)).toEqual([
+        'club',
+        'players',
+        'up',
+        'down',
+    ]);
+    expect(execute.mock.calls.every(([arg]) => arg.func === visionPointInTab)).toBe(true);
+});
+
 it('ne répète pas Club lorsque Players est illisible sur le menu du club', async () => {
-    frames = [{ scene: 'club', controls: { club: control } }];
+    frames = Array.from({ length: 5 }, () => ({ scene: 'club', controls: { club: control } }));
     await expect(run()).rejects.toThrow('vision ne reconnaît pas');
     expect(execute).not.toHaveBeenCalled();
 });

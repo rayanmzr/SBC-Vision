@@ -6,7 +6,7 @@ it('déclare une extension MV3 avec accès temporaire à l’onglet invoqué', (
         readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8'),
     );
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(['storage', 'activeTab', 'scripting']);
+    expect(manifest.permissions).toEqual(['storage', 'activeTab', 'scripting', 'nativeMessaging']);
     expect(manifest.permissions).not.toContain('tabs');
     expect(manifest.permissions).not.toContain('debugger');
     expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*', 'http://localhost/*']);

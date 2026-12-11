@@ -64,7 +64,8 @@ def metric(rule, cards, challenge):
     if name == "rated":
         return sum(c.rating >= rule.target for c in cards)
     if name in field:
-        return sum(getattr(c, field[name]) == rule.target for c in cards)
+        targets = rule.target if isinstance(rule.target, list) else [rule.target]
+        return sum(getattr(c, field[name]) in targets for c in cards)
     if name in {"nations", "leagues", "clubs"}:
         return len({getattr(c, field[name[:-1]]) for c in cards})
     if name.startswith("same_"):
@@ -346,8 +347,19 @@ def expression(rule, cards, used, model, challenge, ratings):
     return sum(flags)
 
 
+def priority_cost(value, purchases, tolerance):
+    # Le demi-crédit sépare un écart strictement inférieur au seuil d'un écart égal.
+    return 2 * value + max(0, 2 * tolerance - 1) * purchases
+
+
 def solve(
-    challenge: Challenge, pool: list[Candidate], *, seconds=5.0, prefer_low_rating=False
+    challenge: Challenge,
+    pool: list[Candidate],
+    *,
+    seconds=5.0,
+    prefer_low_rating=False,
+    club_price_tolerance=0,
+    minimize_card_ceiling=False,
 ) -> SolverResult:
     if not 0 < seconds <= 60:
         raise ValueError("Le délai doit être compris entre 0 et 60 secondes, zéro exclu.")
@@ -392,7 +404,7 @@ def solve(
     for rule in challenge.conditions:
         if rule.metric == "rating":
             continue  # Les notes individuelles ont déjà filtré les candidats.
-        key = rule.metric, rule.target
+        key = rule.metric, tuple(rule.target) if isinstance(rule.target, list) else rule.target
         if key not in cache:
             cache[key] = expression(rule, cards, used, model, challenge, ratings)
         model.add(
@@ -402,39 +414,50 @@ def solve(
                 "exact": cache[key] == rule.value,
             }[rule.op]
         )
-    scale = (len(challenge.positions) if challenge.mode == "squad" else challenge.max_items) + 1
-    cost = sum(
-        ((c.value * scale + int(c.is_rare)) * scale + int(not c.owned)) * n
-        for c, n in zip(cards, used, strict=True)
-    )
-    low_rating = (
-        prefer_low_rating and challenge.mode == "squad" and challenge.position_mode == "any"
-    )
-    model.minimize(sum(ratings) if low_rating else cost)
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds, solver.parameters.num_search_workers = seconds, 1
-    status = solver.solve(model)
-    if status == cp_model.MODEL_INVALID:
-        raise ValueError(solver.solution_info())
+    adjusted_costs = [priority_cost(c.value, int(not c.owned), club_price_tolerance) for c in cards]
+    secondary = None
+    if minimize_card_ceiling:
+        primary = sum(cost * n for cost, n in zip(adjusted_costs, used, strict=True))
+        secondary = model.new_int_var(0, max((c.value for c in cards), default=0), "max_card_value")
+        for card, quantity in zip(cards, used, strict=True):
+            if challenge.mode == "score":
+                present = model.new_bool_var("card_used")
+                model.add_min_equality(present, [quantity, 1])
+                quantity = present
+            model.add(secondary >= card.value * quantity)
+    else:
+        scale = (len(challenge.positions) if challenge.mode == "squad" else challenge.max_items) + 1
+        cost = sum(
+            ((adjusted * scale + int(c.is_rare)) * scale + int(not c.owned)) * n
+            for c, n, adjusted in zip(cards, used, adjusted_costs, strict=True)
+        )
+        primary = cost
+        if prefer_low_rating and challenge.mode == "squad" and challenge.position_mode == "any":
+            primary, secondary = sum(ratings), cost
+
+    def optimize(objective, time_limit):
+        model.minimize(objective)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds, solver.parameters.num_search_workers = time_limit, 1
+        status = solver.solve(model)
+        if status == cp_model.MODEL_INVALID:
+            raise ValueError(solver.solution_info())
+        return solver, status
+
+    solver, status = optimize(primary, seconds)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return SolverResult(
             status="infeasible" if status == cp_model.INFEASIBLE else "unknown",
             elapsed_seconds=time.monotonic() - start,
             excluded_keys=excluded,
         )
-    if low_rating and status == cp_model.OPTIMAL:
-        # Conserver la note totale minimale, puis départager par la valeur sacrifiée.
-        model.add(sum(ratings) == solver.value(sum(ratings)))
-        model.minimize(cost)
+    if secondary is not None and status == cp_model.OPTIMAL:
+        # Départager les solutions en conservant le premier optimum.
+        model.add(primary == solver.value(primary))
         remaining = seconds - (time.monotonic() - start)
-        status = cp_model.FEASIBLE  # Le coût reste à optimiser dans le temps restant.
+        status = cp_model.FEASIBLE  # Le second objectif doit encore être optimisé.
         if remaining > 0:
-            cheaper = cp_model.CpSolver()
-            cheaper.parameters.max_time_in_seconds = remaining
-            cheaper.parameters.num_search_workers = 1
-            refined = cheaper.solve(model)
-            if refined == cp_model.MODEL_INVALID:
-                raise ValueError(cheaper.solution_info())
+            cheaper, refined = optimize(secondary, remaining)
             if refined in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 solver, status = cheaper, refined
     if challenge.mode == "score":

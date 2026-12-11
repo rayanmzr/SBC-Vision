@@ -30,26 +30,6 @@ body:has(.stadium-app) {
     align-items: center;
     flex-shrink: 0;
 }
-.stadium-app .header-icon-button {
-    display: grid;
-    place-items: center;
-    width: 30px;
-    height: 32px;
-    padding: 4px;
-    border: 1px solid transparent;
-    border-radius: 3px;
-    background: transparent;
-    color: #edf0e6;
-}
-.stadium-app .header-icon-button svg {
-    width: 21px;
-    height: 21px;
-}
-.stadium-app .header-icon-button:hover {
-    color: var(--stadium-lime);
-    background: #ffffff0a;
-    border-color: #79836c;
-}
 .stadium-app .phase-badge {
     display: inline-flex;
     align-items: center;
@@ -806,12 +786,6 @@ body:has(.stadium-app) {
         border: 0;
         background: transparent;
     }
-    .stadium-app .header-actions:has(.header-close-button) .phase-badge {
-        display: none;
-    }
-    .stadium-app .header-actions .text-button {
-        font-size: 10px;
-    }
     .stadium-app .main-nav {
         padding-inline: 12px;
     }
@@ -913,9 +887,6 @@ body:has(.stadium-app) {
     }
     .stadium-app .stadium-brand > span {
         font-size: 28px;
-    }
-    .stadium-app .header-icon-button {
-        width: 28px;
     }
 }
 
@@ -1434,16 +1405,6 @@ body:has(.stadium-app) {
         font-size: 18px;
     }
 }
-@media (max-width: 480px) {
-    .stadium-app .header-actions:has(.header-icon-button) .phase-badge {
-        width: 28px;
-        height: 28px;
-        font-size: 0;
-        gap: 0;
-        padding: 0;
-        justify-content: center;
-    }
-}
 @media (max-width: 380px) {
     .stadium-app .report-shopping li {
         flex-wrap: wrap;
@@ -1473,8 +1434,13 @@ body:has(.stadium-app) {
     display: grid;
     gap: 14px;
 }
-.quick-actions .primary-button,
-.quick-app .authorize-button {
+.quick-app .last-club-analysis {
+    margin-bottom: 8px;
+}
+.last-club-analysis time {
+    font-weight: 700;
+}
+.quick-actions .primary-button {
     width: 100%;
     min-height: 64px;
     justify-content: center;
@@ -1484,25 +1450,21 @@ body:has(.stadium-app) {
     margin: 24px 0;
     line-height: 1.6;
 }
-.quick-app .authorize-button {
-    margin-bottom: 16px;
+.activity-log {
+    margin-top: 16px;
 }
-.quick-options {
-    margin-top: 30px;
-    border-top: 1px solid #515b3c;
-    padding-top: 16px;
+.scan-summary {
+    display: grid;
+    gap: 5px;
+    padding-inline-start: 1.25rem;
 }
-.quick-options summary {
+.activity-log summary {
     cursor: pointer;
 }
-.quick-options label {
-    display: grid;
-    gap: 6px;
-    margin-top: 14px;
-}
-.quick-options input {
-    width: 100%;
-}
-.quick-options button {
-    margin-top: 18px;
+.activity-log pre {
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.8rem;
 }

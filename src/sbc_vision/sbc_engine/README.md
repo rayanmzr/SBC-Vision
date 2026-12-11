@@ -198,6 +198,8 @@ Les espaces et les formes Unicode équivalentes sont harmonisés ; la casse, les
 ## Règles et profils
 
 - Composition : postes, notes individuelles, qualité, rareté, quotas et nombres distincts ou communs de pays/ligues/clubs.
+- Un quota nommé utilise les identifiants du catalogue. Un libellé séparé par `OR` ou `OU` regroupe les pays, les ligues ou les clubs cités dans le même quota.
+- `python -m sbc_vision.sbc_engine import --entities` actualise les trois annuaires FC 27 en SQLite. Le moteur peut ainsi reconnaître un nom avant même d'avoir importé des cartes associées. La composition utilise les cartes et prix déjà disponibles dans la base.
 - Qualité de chaque carte : minimum, maximum ou exacte, dans l'ordre bronze, argent, or. Ainsi, `Player Quality: Min. Silver` accepte argent et or, et `Max. Silver` accepte bronze et argent. `card_level_op` précise l'opérateur ; le défaut `exact` conserve le comportement des premiers exemples.
 - Note d'équipe : correction des notes au-dessus de la moyenne et arrondi, limitée aux formations de onze emplacements. Une autre taille est refusée tant qu'elle n'est pas vérifiée.
 - Collectif : seuils standard de club, pays et ligue, plafonnés à trois points par joueur. Les héros, icônes et bonus particuliers ne sont pas modélisés ; leurs profils sont exclus quand un collectif est demandé. Seuls les minima de collectif sont acceptés. Les liens particuliers entre clubs restent à vérifier sur l'interface.

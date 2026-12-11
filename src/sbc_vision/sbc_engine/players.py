@@ -9,7 +9,9 @@ import time
 import unicodedata
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -19,7 +21,9 @@ from bs4 import BeautifulSoup
 from .models import Candidate, CardObservation, CardReading, ClubItem
 
 BASE_URL = "https://www.futbin.com"
+EA_RATINGS_URL = "https://www.ea.com/games/ea-sports-fc/ratings"
 ATTRIBUTION = f"Données de prix : FUTBIN — {BASE_URL}/"
+ENTITY_DIRECTORIES = {"club": "clubs", "league": "leagues", "nation": "nations"}
 BASE_STATS = {
     "PAC": "BasePace",
     "SHO": "BaseShooting",
@@ -115,6 +119,18 @@ def open_database(path: str | Path) -> sqlite3.Connection:
             data TEXT NOT NULL, observed_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS cards_rating ON cards(rating);
+        CREATE TABLE IF NOT EXISTS catalogue_entities (
+            kind TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL,
+            player_count INTEGER NOT NULL DEFAULT 0 CHECK(player_count >= 0),
+            PRIMARY KEY (kind, id, name)
+        );
+        CREATE TABLE IF NOT EXISTS ea_club_rosters (
+            club_id INTEGER NOT NULL, league_id INTEGER NOT NULL, player_ids TEXT NOT NULL,
+            PRIMARY KEY (club_id, league_id)
+        );
+        CREATE TABLE IF NOT EXISTS ea_catalogue_players (
+            card_id INTEGER PRIMARY KEY REFERENCES cards(id), player_id INTEGER
+        );
         CREATE TABLE IF NOT EXISTS prices (
             card_id INTEGER NOT NULL REFERENCES cards(id), market TEXT NOT NULL,
             credits INTEGER CHECK(credits > 0), observed_at TEXT NOT NULL,
@@ -136,6 +152,10 @@ def open_database(path: str | Path) -> sqlite3.Connection:
     if "observed_at" not in {row[1] for row in db.execute("PRAGMA table_info(pages)")}:
         # L'âge des anciens index est inconnu : ils seront relus, sans perdre les cartes.
         db.execute("ALTER TABLE pages ADD COLUMN observed_at TEXT")
+    if "player_count" not in {r[1] for r in db.execute("PRAGMA table_info(catalogue_entities)")}:
+        db.execute(
+            "ALTER TABLE catalogue_entities ADD COLUMN player_count INTEGER NOT NULL DEFAULT 0"
+        )
     db.execute("""
         CREATE TABLE IF NOT EXISTS club_items (
             instance_id TEXT PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id),
@@ -252,13 +272,34 @@ class Futbin:
             raise ValueError("Les identifiants reçus ne correspondent pas aux cartes demandées.")
         return cards
 
+    def entities(self, kind):
+        path = f"/27/{ENTITY_DIRECTORIES[kind]}"
+        soup = BeautifulSoup(self.get(path).text, "html.parser")
+        entries = set()
+        for row in soup.select("table tr[data-filter-search-key]"):
+            link = row.select_one("td:first-child a[href]")
+            if not link:
+                continue
+            match = re.fullmatch(rf"{path}/([1-9]\d*)(?:/.*)?", urlsplit(link["href"]).path)
+            if match and (name := link.get_text(" ", strip=True)):
+                count_cell = row.select_one("td:nth-child(2)[data-sorting]")
+                count = count_cell["data-sorting"] if count_cell else ""
+                if not count.isdecimal():
+                    raise ValueError(f"Nombre de joueurs illisible dans {path} pour « {name} ».")
+                entries.add((int(match[1]), name, int(count)))
+        if not entries:
+            raise ValueError(f"Annuaire FUTBIN illisible : {path}.")
+        return entries
+
 
 class ChromeFutbin(Futbin):
     """Import local via un onglet public FUTBIN ouvert normalement dans Chrome (macOS)."""
 
     def get(self, path, params=None):
-        if path not in {"/27/players", "/siteapi/27/get-squad"}:
-            raise ValueError("Seuls l'index public et ses données de cartes sont acceptés.")
+        if path not in {"/27/players", "/siteapi/27/get-squad"} and path not in {
+            f"/27/{directory}" for directory in ENTITY_DIRECTORIES.values()
+        }:
+            raise ValueError("Cette route ne fait pas partie du catalogue public attendu.")
         script = """on run argv
             tell application "Google Chrome"
                 repeat with w in windows
@@ -323,10 +364,21 @@ def normalize(raw: dict, observed_at: str) -> dict:
     # Le score doit être explicite et cohérent, jamais déduit de la note seule.
     values = [raw.get("itemScore"), nested(raw, "statsCard", "itemScore")]
     values += [nested(p, "priceBox", "itemScore") for p in (raw.get("price") or {}).values()]
-    scores = {v for v in values if type(v) is int and v > 0}
+    scores = {
+        int(v)
+        for v in values
+        if (type(v) is int or (isinstance(v, str) and re.fullmatch(r"[0-9]{1,10}", v)))
+        and 0 < int(v) <= 1_000_000_000
+    }
+    portrait = nested(raw, "statsCard", "playerImages", "playerImage", "fixed", "url", "image1x")
+    player_id = re.match(
+        r"^https://cdn\d*\.futbin\.com/content/fifa27/img/players/([1-9]\d*)\.png(?:\?|$)",
+        portrait if isinstance(portrait, str) else "",
+    )
     return {
         "id": raw["id"]["playerCardId"]["value"],
         "base_id": raw["baseId"]["value"],
+        "ea_player_id": int(player_id[1]) if player_id else None,
         "name": raw["statsCard"]["title"],
         # Le nom imprimé sur la carte peut être plus court que le nom complet.
         "aliases": sorted(
@@ -355,6 +407,24 @@ def normalize(raw: dict, observed_at: str) -> dict:
         "prices": prices,
         "source_url": BASE_URL + raw["playerLocation"]["url"],
         "observed_at": observed_at,
+    }
+
+
+def import_entities(db, source):
+    # Un annuaire illisible ne remplace jamais le dernier import complet.
+    directories = {kind: source.entities(kind) for kind in ENTITY_DIRECTORIES}
+    with db:
+        db.execute("DELETE FROM catalogue_entities")
+        db.executemany(
+            "INSERT INTO catalogue_entities (kind, id, name, player_count) VALUES (?, ?, ?, ?)",
+            (
+                (kind, identifier, name, player_count)
+                for kind, entries in directories.items()
+                for identifier, name, player_count in entries
+            ),
+        )
+    return {
+        kind: len({identifier for identifier, _, _ in rows}) for kind, rows in directories.items()
     }
 
 
@@ -427,15 +497,13 @@ def normalize_name(name: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if c.isalnum())
 
 
-def find_candidates(db: sqlite3.Connection, reading: CardObservation) -> list[dict]:
+def matching_card_fields(db: sqlite3.Connection, reading: CardObservation):
     name = normalize_name(reading.name)
     if not name:
-        return []
+        return
     filters = {
-        key: getattr(reading, key)
-        for key in ("club_id", "league_id", "nation_id", "rare_type", "is_rare")
+        key: getattr(reading, key) for key in ("league_id", "nation_id", "rare_type", "is_rare")
     }
-    candidates = []
     for row in db.execute("SELECT data FROM cards WHERE rating = ? ORDER BY id", (reading.rating,)):
         card = json.loads(row["data"])
         # Accepter seulement les noms fournis par le catalogue, sans deviner un nom proche.
@@ -454,9 +522,207 @@ def find_candidates(db: sqlite3.Connection, reading: CardObservation) -> list[di
             )
         ):
             continue
-        candidates.append(card)
+        yield card
+
+
+def find_candidates(db: sqlite3.Connection, reading: CardObservation) -> list[dict]:
     # Même un seul candidat reste à confirmer : le catalogue peut être incomplet.
+    return [
+        card
+        for card in matching_card_fields(db, reading)
+        if reading.club_id is None or reading.club_id == card.get("club_id")
+    ]
+
+
+def find_vision_candidates(db, reading):
+    exact = find_candidates(db, reading)
+    if exact or len(reading.stats) != 6:
+        return exact
+
+    # Une lecture approchée du nom ou de la note exige les six statistiques concordantes.
+    name = normalize_name(reading.name)
+    if len(name) < 3:
+        return []
+    stats = {BASE_STATS[key]: value for key, value in reading.stats.items()}
+    query = " AND ".join("json_extract(data, ?) = ?" for _ in stats)
+    parameters = [item for key, value in stats.items() for item in (f"$.stats.{key}", value)]
+    candidates = []
+    for row in db.execute(f"SELECT data FROM cards WHERE {query} ORDER BY id", parameters):
+        card = json.loads(row["data"])
+        if reading.position and reading.position not in card["positions"]:
+            continue
+        aliases = {normalize_name(alias) for alias in (card["name"], *card.get("aliases", []))}
+        if card["rating"] != reading.rating:
+            ocr, catalogue = str(reading.rating), str(card["rating"])
+            if (
+                name not in aliases
+                or len(ocr) != len(catalogue)
+                or not any(a == b for a, b in zip(ocr, catalogue, strict=True))
+            ):
+                continue
+        elif name not in aliases and (
+            len(name) < 5
+            or not any(
+                name in alias
+                or SequenceMatcher(None, name, alias).ratio() >= (0.71 if len(name) >= 7 else 0.78)
+                for alias in aliases
+            )
+        ):
+            continue
+        candidates.append(card)
     return candidates
+
+
+def dom_candidate_groups(db, reading, rarity):
+    exact, different_club = [], []
+    complete_fingerprint = (
+        reading.club_id
+        and reading.league_id
+        and reading.nation_id
+        and reading.position
+        and len(reading.stats) == 6
+    )
+    for card in matching_card_fields(db, reading):
+        if rarity == "Base" and card.get("rare_type") not in (None, 0, 1):
+            continue
+        if reading.item_score is not None and card.get("item_score") != reading.item_score:
+            continue
+        if reading.club_id is None or reading.club_id == card.get("club_id"):
+            exact.append(card)
+        elif complete_fingerprint and card.get("club_id") is not None:
+            if "ea_player_id" not in card:
+                portrait = db.execute(
+                    "SELECT player_id FROM ea_catalogue_players WHERE card_id = ?", (card["id"],)
+                ).fetchone()
+                if portrait:
+                    card["ea_player_id"] = portrait["player_id"]
+            different_club.append(card)
+    return exact, different_club
+
+
+def find_dom_candidates(db, reading, rarity):
+    exact, different_club = dom_candidate_groups(db, reading, rarity)
+    if not different_club:
+        return exact
+    roster = db.execute(
+        "SELECT player_ids FROM ea_club_rosters WHERE club_id = ? AND league_id = ?",
+        (reading.club_id, reading.league_id),
+    ).fetchone()
+    if roster:
+        # Le portrait relie le joueur FUTBIN à l'effectif EA du club lu dans la Web App.
+        player_ids = set(json.loads(roster["player_ids"]))
+        exact.extend(c for c in different_club if c.get("ea_player_id") in player_ids)
+    return sorted(exact, key=lambda card: card["id"])
+
+
+def read_ea_ratings(response):
+    response.raise_for_status()
+    script = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', response.text, re.S)
+    if not script:
+        raise ValueError("Annuaire EA illisible.")
+    page = json.loads(script[1])["props"]["pageProps"]
+    if page["gameDetails"]["slug"] != "fc-27":
+        raise ValueError("Annuaire EA d'une autre édition.")
+    return page
+
+
+def read_ea_rosters(fetch, clubs):
+    page = read_ea_ratings(fetch(1))
+    ratings = page["ratingDetails"]
+    groups = page["ratingsFilters"]["teamGroups"]
+    entries, total = ratings["items"], ratings["totalItems"]
+    for number in range(2, 1 + math.ceil(total / 100)):
+        entries += read_ea_ratings(fetch(number))["ratingDetails"]["items"]
+    if len({(entry["team"]["id"], entry["id"]) for entry in entries}) != total:
+        raise ValueError("Annuaire EA incomplet.")
+    rosters = {
+        (team["id"], int(group["id"])): []
+        for group in groups
+        for team in group["teams"]
+        if team["id"] in clubs
+    }
+    players = {}
+    for entry in entries:
+        team, player = entry["team"]["id"], entry["id"]
+        if team not in clubs or type(player) is not int or player <= 0:
+            raise ValueError("Joueur inattendu dans l'annuaire EA.")
+        players.setdefault(team, []).append(player)
+    return [
+        (team, league, json.dumps(players[team])) for team, league in rosters if team in players
+    ]
+
+
+def refresh_dom_rosters(db, document):
+    known = {(r[0], r[1]) for r in db.execute("SELECT club_id, league_id FROM ea_club_rosters")}
+    clubs, missing_portraits = set(), {}
+    for page in document["pages"]:
+        for observation in page["cards"]:
+            if observation["loan"]:
+                continue
+            reading = CardObservation.model_validate(observation["reading"])
+            if not reading.club_id:
+                continue
+            _, alternate = dom_candidate_groups(db, reading, observation.get("rarity"))
+            for card in alternate:
+                if "ea_player_id" not in card and card["source_url"].startswith(
+                    BASE_URL + "/27/player/"
+                ):
+                    missing_portraits.setdefault(card["id"], set()).add(
+                        (reading.club_id, reading.league_id)
+                    )
+            if (reading.club_id, reading.league_id) not in known and any(
+                card.get("ea_player_id") for card in alternate
+            ):
+                clubs.add(reading.club_id)
+    deadline = time.monotonic() + 8
+    if missing_portraits:
+        # Compléter un ancien cache sans modifier ses cartes, prix ou dates de collecte.
+        with httpx.Client(
+            base_url=BASE_URL, timeout=3, headers={"User-Agent": "SBC-Vision/0.1 (projet etudiant)"}
+        ) as client:
+            try:
+                editions = Futbin(client).cards(list(missing_portraits)[:60])
+            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                editions = []
+        with db:
+            db.executemany(
+                "INSERT OR IGNORE INTO ea_catalogue_players (card_id, player_id) VALUES (?, ?)",
+                [(card["id"], card["ea_player_id"]) for card in editions],
+            )
+        for card in editions:
+            if card["ea_player_id"]:
+                clubs.update(club for club, _ in missing_portraits[card["id"]] - known)
+    if not clubs:
+        return
+    ids = sorted(clubs)
+    batches = [ids[offset : offset + 3] for offset in range(0, len(ids), 3)]
+    with httpx.Client(timeout=3) as client, ThreadPoolExecutor(max_workers=3) as workers:
+
+        def fetch_batch(batch):
+            def fetch(page):
+                if time.monotonic() >= deadline:
+                    raise ValueError("Délai de l'annuaire EA dépassé.")
+                return client.get(
+                    EA_RATINGS_URL, params={"team": ",".join(map(str, batch)), "page": page}
+                )
+
+            try:
+                return read_ea_rosters(fetch, batch)
+            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                return None
+
+        for offset in range(0, len(batches), 3):
+            if time.monotonic() >= deadline:
+                break
+            results = list(workers.map(fetch_batch, batches[offset : offset + 3]))
+            with db:
+                db.executemany(
+                    "INSERT OR REPLACE INTO ea_club_rosters VALUES (?, ?, ?)",
+                    (row for result in results if result for row in result),
+                )
+            # L'annuaire est facultatif : conserver les lots validés si le service répond mal.
+            if None in results:
+                break
 
 
 def import_readings(db, source, report, *, pages=2, refresh=False):
@@ -668,7 +934,7 @@ def save_dom_scan(db, document, *, confirmed=False):
             if reading.capture_id != document["capture_id"] or reading.element_id in ids:
                 raise ValueError("Identifiant d'observation incohérent ou répété.")
             ids.add(reading.element_id)
-            candidates = find_candidates(db, reading)
+            candidates = find_dom_candidates(db, reading, card.get("rarity"))
             cards.append({**card, "candidate_ids": [c["id"] for c in candidates]})
         # Concordance nom/note sur cette page, distincte d'un benchmark OCR indépendant.
         remaining = [c["reading"] for c in page["cards"] if c["visible"]]
@@ -808,7 +1074,9 @@ def list_items(db: sqlite3.Connection, *, unprotected_only: bool = False) -> lis
     return items
 
 
-def load_pool(db, market, *, now=None, max_age_hours=24) -> list[Candidate]:
+def load_pool(
+    db, market, *, now=None, max_age_hours=24, keep_owned_estimates=False
+) -> list[Candidate]:
     now = now or datetime.now(UTC)
     if market not in ("ps", "pc") or max_age_hours <= 0:
         raise ValueError("Choisir une série ps/pc et une durée de validité positive.")
@@ -820,8 +1088,10 @@ def load_pool(db, market, *, now=None, max_age_hours=24) -> list[Candidate]:
         if observed.tzinfo is None:
             raise ValueError("La date de collecte doit inclure son fuseau horaire.")
         value = card["prices"].get(market)
-        # Les prix trop vieux, futurs, absents ou nuls ne deviennent pas des coûts gratuits.
-        if not now - timedelta(hours=max_age_hours) <= observed <= now:
+        # Une ancienne estimation du club ne constitue pas un prix d'achat.
+        if observed > now or (
+            observed < now - timedelta(hours=max_age_hours) and not (owned and keep_owned_estimates)
+        ):
             value = None
         if type(value) is not int or value <= 0:
             value = None

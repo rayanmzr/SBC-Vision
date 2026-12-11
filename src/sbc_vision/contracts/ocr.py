@@ -46,7 +46,7 @@ class RegionReading(TextRegion):
     text: str
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
     words: list[OcrWord]
-    method: Literal["global", "region"]
+    method: Literal["global", "region", "stat-columns"]
 
 
 class OcrCard(BaseModel):
@@ -79,6 +79,7 @@ class VisionRow(BaseModel):
     element_id: str
     bbox: BoundingBox
     detector: Literal["yolo", "opencv-ocr"]
+    list_index: int | None = Field(default=None, ge=0)
 
 
 class VisionFrame(BaseModel):

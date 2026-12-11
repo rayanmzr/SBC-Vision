@@ -332,6 +332,14 @@
               "type": "string"
             },
             {
+              "items": {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
               "type": "null"
             }
           ],

@@ -56,6 +56,35 @@ def proposal(setup):
     }
 
 
+def test_automatic_limits_break_cost_ties_with_the_lowest_card_ceiling(setup):
+    challenge, pool, _, _ = setup
+    challenge = challenge.model_copy(
+        update={
+            "positions": ["CM", "ST"],
+            "conditions": [Condition(metric="leagues", op="exact", value=1)],
+        }
+    )
+    cards = [
+        pool[0].model_copy(
+            update={
+                "key": str(i),
+                "base_id": i,
+                "positions": [position],
+                "league_id": league,
+                "owned": False,
+                "protected": False,
+                "value": value,
+            }
+        )
+        for i, (position, league, value) in enumerate(
+            [("CM", 1, 400), ("ST", 1, 800), ("CM", 2, 600), ("ST", 2, 600)], start=1
+        )
+    ]
+    result = solve(challenge, cards, minimize_card_ceiling=True)
+    assert result.status == "optimal" and result.purchase_cost == 1200
+    assert [a.candidate_key for a in result.assignments] == ["3", "4"]
+
+
 def test_saved_proposal_is_checked_without_requiring_identical_quote_timestamps(setup, proposal):
     challenge, _, db, now = setup
     card = json.loads(db.execute("SELECT data FROM cards WHERE id=900006").fetchone()[0])
