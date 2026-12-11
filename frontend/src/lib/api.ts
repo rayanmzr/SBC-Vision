@@ -1,5 +1,5 @@
 import validateSchema from '../generated/perception-validator.js';
-import { requestUrl } from './platform';
+import { DEFAULT_API_URL, isExtension, requestUrl } from './platform';
 import { sessionApiHeaders } from './api-key';
 import type { SolverReport } from './sbc-report';
 
@@ -158,7 +158,43 @@ export async function requestJson(
     }
 }
 
-export async function checkConnection(base: string, signal: AbortSignal): Promise<Connection> {
+export async function checkConnection(
+    base: string,
+    signal: AbortSignal,
+    onStarting?: () => void,
+): Promise<Connection> {
+    try {
+        return await readConnection(base, signal);
+    } catch (error) {
+        if (
+            !isExtension() ||
+            ![DEFAULT_API_URL, 'http://localhost:8000'].includes(base) ||
+            !(error instanceof ApiError) ||
+            error.code !== 'network_error'
+        )
+            throw error;
+    }
+    signal.throwIfAborted();
+    onStarting?.();
+    const result = await chrome.runtime
+        .sendNativeMessage('com.sbcvision.local_server', { action: 'start' })
+        .catch(() => {
+            throw new ApiError(
+                'Lanceur local introuvable. Installe-le une fois, puis recharge SBC Vision.',
+                'local_launcher_unavailable',
+            );
+        });
+    signal.throwIfAborted();
+    if (result?.ok !== true) {
+        throw new ApiError(
+            typeof result?.error === 'string' ? result.error : 'Le serveur local n’a pas démarré.',
+            'local_start_failed',
+        );
+    }
+    return readConnection(base, signal);
+}
+
+async function readConnection(base: string, signal: AbortSignal): Promise<Connection> {
     const [health, capabilities] = await Promise.all([
         requestJson(base, '/health', {}, signal, 5000),
         requestJson(base, '/api/v1/capabilities', {}, signal, 5000),

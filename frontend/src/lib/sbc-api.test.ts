@@ -133,6 +133,24 @@ describe('proposition du véritable solveur', () => {
         });
     });
 
+    it('demande les limites automatiques et vérifie celles calculées', async () => {
+        const proposal = structuredClone(fixture.proposal);
+        Object.assign(proposal.report.challenge, { budget: 1300, max_card_value: 900 });
+        const fetchMock = vi.fn(async (_url: string, _options: RequestInit) => json(proposal));
+        vi.stubGlobal('fetch', fetchMock);
+        expect(
+            (await solveWorkspace(DEFAULT_API_URL, workspace(), null, signal(), true)).report
+                .challenge,
+        ).toMatchObject({ budget: 1300, max_card_value: 900 });
+        const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+        expect(sent).toMatchObject({ automatic_limits: true, club_price_tolerance: 600 });
+        expect(sent.budget).toBeUndefined();
+        Object.assign(proposal.report.challenge, { budget: 2000, max_card_value: 1000 });
+        await expect(
+            solveWorkspace(DEFAULT_API_URL, workspace(), null, signal(), true),
+        ).rejects.toThrow();
+    });
+
     it.each(['revision', 'mode', 'budget', 'provenance', 'conditions', 'formation'])(
         'refuse une réponse associée à un autre contexte : %s',
         async (fault) => {

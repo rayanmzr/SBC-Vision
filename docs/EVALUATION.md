@@ -53,6 +53,29 @@ Le [diagnostic HTTP du 16 novembre](OCR_API.md#résultats-du-16-novembre-2026) r
 
 Les explorations pourront être regroupées dans `notebooks/` : corpus et splits, baseline, entraînement, évaluation et cas synthétique du solveur. Les fonctions réutilisables restent dans `src/` ; retirer les sorties privées des notebooks avant commit.
 
+## Sortie JSON sur cinq écrans EA rejoués
+
+Le 11 décembre 2026, l'API locale a traité cinq écrans anonymisés du simulateur EA
+(`972f22a`) à 1 512 × 861 px, avec le modèle ONNX `yolo26s-easysbc-ft-s0` au seuil 0,61.
+Les références sont les boîtes visibles et entièrement dans le cadre des boutons, liens,
+champs, menus et cases à cocher actifs du simulateur. Elles ont été relevées dans le DOM de
+la scène avant l'inférence. L'API a reçu uniquement les PNG. Une prédiction est appariée
+à une référence unique de même classe et contenant la bonne action dans le JSON à IoU ≥ 0,5.
+
+| Écran | Références | Prédictions | Appariements |
+| --- | ---: | ---: | ---: |
+| Accueil | 11 | 3 | 1 |
+| SBC quotidien | 15 | 5 | 3 |
+| SBC à onze | 15 | 6 | 2 |
+| Menu Club | 11 | 5 | 1 |
+| Liste des joueurs | 19 | 4 | 3 |
+| **Total** | **71** | **23** | **10** |
+
+Sur ces cinq écrans du même site, le F1 micro est de **21,3 %** (précision 43,5 %,
+rappel 14,1 %). Le détecteur généraliste manque donc beaucoup de commandes présentes dans
+les scènes rejouées. Ce score porte sur le JSON de perception et sur ces cinq classes.
+Le scan du club utilise un parcours OCR spécialisé, évalué séparément.
+
 ## Premier cas de solveur fictif
 
 La démo `python -m sbc_vision.sbc_engine solve --demo` compare les deux méthodes sur trois emplacements et des prix inventés. Elle vérifie un coût économique de 2 600 pour la sélection simple et de 2 100 pour CP-SAT. Une énumération exhaustive du petit pool confirme le résultat dans les tests. Ces valeurs servent à contrôler l'algorithme, pas à annoncer une performance sur les SBC EA FC.

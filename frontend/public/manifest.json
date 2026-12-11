@@ -4,12 +4,27 @@
   "version": "0.1.0",
   "description": "Capture à la demande d'un onglet et analyse via l'API Python du projet SBC Vision.",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "activeTab", "scripting"],
+  "permissions": ["storage", "activeTab", "scripting", "nativeMessaging"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
   "optional_host_permissions": ["https://*/*"],
+  "icons": {
+    "16": "icons/ball-16.png",
+    "32": "icons/ball-32.png",
+    "48": "icons/ball-48.png",
+    "128": "icons/ball-128.png"
+  },
   "action": {
     "default_title": "SBC Vision",
+    "default_icon": {
+      "16": "icons/ball-16.png",
+      "24": "icons/ball-24.png",
+      "32": "icons/ball-32.png"
+    },
     "default_popup": "index.html?view=popup"
+  },
+  "options_ui": {
+    "page": "index.html#connection-title",
+    "open_in_tab": true
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"

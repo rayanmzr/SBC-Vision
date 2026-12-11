@@ -8,8 +8,9 @@ import PerceptionWorkspace, {
     type CaptureSelection as Selection,
     type PerceptionResult as Result,
 } from './PerceptionWorkspace';
-import { StadiumBrand, StadiumIcon } from './design-a1/StadiumKit';
+import { StadiumBrand } from './design-a1/StadiumKit';
 import { clearSessionApiKey, setSessionApiKey } from './lib/api-key';
+import { readActivity, type LogEntry } from './lib/activity-log';
 import ControllerWorkspace from './ControllerWorkspace';
 import { nativeLabAdapter } from './lib/lab-adapter';
 import { captureActiveTab } from './lib/tab-capture';
@@ -27,7 +28,6 @@ import {
     isExtension,
     loadApiUrl,
     normalizeApiUrl,
-    openWorkspace,
     saveApiUrl,
 } from './lib/platform';
 
@@ -53,14 +53,9 @@ function describeError(error: unknown, context: string): Notice {
     };
 }
 
-export default function App({ initialReport }: { initialReport?: SolverReport | null }) {
+export default function App() {
     const [workspace, setWorkspace] = useState<'perception' | 'sbc' | 'settings' | 'controller'>(
-        () =>
-            initialReport
-                ? 'sbc'
-                : location.hash === '#connection-title'
-                  ? 'settings'
-                  : 'perception',
+        () => (location.hash === '#connection-title' ? 'settings' : 'perception'),
     );
     const [controllerRunning, setControllerRunning] = useState(false);
     const [ocrChallenge, setOcrChallenge] = useState<SolverReport['challenge'] | null>(null);
@@ -68,12 +63,20 @@ export default function App({ initialReport }: { initialReport?: SolverReport | 
     const [apiKey, setApiKey] = useState('');
     const [apiSession, setApiSession] = useState(0);
     const [settingsReady, setSettingsReady] = useState(false);
+    const [activity, setActivity] = useState<LogEntry[]>([]);
     const [connection, setConnection] = useState<Connection | null>(null);
     const [selection, setSelection] = useState<Selection | null>(null);
     const [result, setResult] = useState<Result | null>(null);
     const [notice, setNotice] = useState<Notice | null>(null);
     const [busy, setBusy] = useState<'connection' | 'image' | 'capture' | 'analysis' | null>(null);
     const active = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        if (workspace === 'settings')
+            void readActivity()
+                .then(setActivity)
+                .catch(() => {});
+    }, [workspace]);
 
     useEffect(() => {
         let mounted = true;
@@ -291,33 +294,6 @@ export default function App({ initialReport }: { initialReport?: SolverReport | 
                             {connection ? 'API connectée' : 'API à configurer'}
                         </span>
                     </button>
-                    {isExtension() && (
-                        <button
-                            className="header-icon-button"
-                            aria-label="Ouvrir dans un onglet"
-                            title="Ouvrir dans un onglet"
-                            onClick={() =>
-                                openWorkspace().catch((error) =>
-                                    setNotice(describeError(error, 'Ouverture impossible')),
-                                )
-                            }
-                        >
-                            <StadiumIcon name="expand" />
-                        </button>
-                    )}
-                    {isExtension() &&
-                        new URLSearchParams(location.search).get('view') === 'popup' && (
-                            <button
-                                className="header-icon-button header-close-button"
-                                type="button"
-                                aria-label="Fermer le popup"
-                                title="Fermer le popup"
-                                disabled={!!busy || controllerRunning}
-                                onClick={() => window.close()}
-                            >
-                                <StadiumIcon name="close" />
-                            </button>
-                        )}
                 </div>
             </header>
             <nav className="workspace-nav main-nav" aria-label="Espace de travail">
@@ -395,6 +371,20 @@ export default function App({ initialReport }: { initialReport?: SolverReport | 
                         onConnect={connect}
                         onController={() => navigate('controller')}
                     />
+                    <details className="activity-log">
+                        <summary>Journal d’activité</summary>
+                        <pre tabIndex={0} aria-label="Journal d’activité">
+                            {activity.length
+                                ? [...activity]
+                                      .reverse()
+                                      .map(
+                                          ({ time, message }) =>
+                                              `${new Date(time).toLocaleString('fr-FR')} · ${message}`,
+                                      )
+                                      .join('\n')
+                                : 'Aucune activité enregistrée.'}
+                        </pre>
+                    </details>
                 </div>
                 <div hidden={workspace !== 'perception'}>
                     <PerceptionWorkspace
@@ -427,7 +417,6 @@ export default function App({ initialReport }: { initialReport?: SolverReport | 
                         connected={!!connection}
                         onConnect={connect}
                         ocrChallenge={ocrChallenge}
-                        initialReport={apiSession === 0 ? initialReport : null}
                     />
                 </div>
                 {workspace === 'controller' && (

@@ -460,8 +460,6 @@ export function sbcInTab() {
 export async function prepareSbc(
     base: string,
     workspace: Workspace,
-    budget: number,
-    cap: number,
     signal: AbortSignal,
     progress: (message: string) => void,
 ): Promise<PreparedSbc> {
@@ -484,7 +482,6 @@ export async function prepareSbc(
                 source: observed.source,
                 requirements: observed.requirements,
                 positions: observed.positions,
-                budget,
                 market: 'pc',
             }),
         },
@@ -493,11 +490,11 @@ export async function prepareSbc(
     )) as { ready: boolean; challenge: SolverReport['challenge']; issues: string[] };
     if (!reading.ready || !reading.challenge)
         throw new Error('Conditions à relire : ' + reading.issues.join(' ; '));
-    progress('Recherche avec les cartes du club, puis les achats si nécessaire…');
+    progress('Recherche de la composition la moins chère…');
     const result = await solveWorkspace(
         base,
-        { ...workspace, challenge: { ...reading.challenge, max_card_value: cap } },
-        budget,
+        { ...workspace, challenge: reading.challenge },
+        null,
         signal,
         true,
     );

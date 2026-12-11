@@ -111,15 +111,13 @@ export async function updateProtection(
 export async function solveWorkspace(
     base: string,
     workspace: Workspace,
-    budget: number,
+    budget: number | null,
     signal: AbortSignal,
     preferClub = false,
 ): Promise<ApiProposal> {
     if (
         !workspace.challenge ||
-        !Number.isSafeInteger(budget) ||
-        budget < 0 ||
-        budget > 1_000_000_000
+        (budget !== null && (!Number.isSafeInteger(budget) || budget < 0 || budget > 1_000_000_000))
     ) {
         throw new ApiError(
             'Fournir des conditions confirmées et un budget entier positif ou nul.',
@@ -134,9 +132,10 @@ export async function solveWorkspace(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 expected_revision: workspace.revision,
-                budget,
+                ...(budget === null ? { automatic_limits: true } : { budget }),
                 seconds: 20,
                 prefer_club: preferClub,
+                ...(preferClub ? { club_price_tolerance: 600 } : {}),
                 challenge: workspace.challenge,
             }),
         },
@@ -155,10 +154,22 @@ export async function solveWorkspace(
             'workspace_changed',
         );
     const parsed = parseSolverReport(response.report);
+    const expected = { ...workspace.challenge, budget: budget ?? workspace.challenge.budget };
+    if (budget === null && parsed.kind === 'solver') {
+        const { solution, selected_candidates } = parsed.report;
+        if (solution.purchase_cost != null) {
+            const selected = new Set(solution.assignments?.map((row) => row.candidate_key));
+            const maximum = Math.max(
+                0,
+                ...selected_candidates.filter((c) => selected.has(c.key)).map((c) => c.value ?? 0),
+            );
+            expected.budget = solution.purchase_cost;
+            expected.max_card_value = maximum || null;
+        }
+    }
     if (
         parsed.kind !== 'solver' ||
-        JSON.stringify(ordered(parsed.report.challenge)) !==
-            JSON.stringify(ordered({ ...workspace.challenge, budget })) ||
+        JSON.stringify(ordered(parsed.report.challenge)) !== JSON.stringify(ordered(expected)) ||
         parsed.report.data_kind !== (response.mode === 'demo' ? 'synthetic' : 'local')
     ) {
         throw new ApiError(

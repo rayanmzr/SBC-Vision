@@ -39,6 +39,45 @@ describe('contrat partagé avec Python', () => {
 });
 
 describe('transport HTTP', () => {
+    it('démarre le serveur local indisponible puis retente la connexion', async () => {
+        let started = false;
+        const sendNativeMessage = vi.fn(async () => {
+            started = true;
+            return { ok: true };
+        });
+        vi.stubGlobal('chrome', { runtime: { id: 'test', sendNativeMessage } });
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                if (!started) throw new TypeError('Serveur arrêté');
+                return Response.json(
+                    url.endsWith('/health')
+                        ? { status: 'ok', version: '0.1.0', model_loaded: true }
+                        : { perception: true, ocr: true },
+                );
+            }),
+        );
+
+        await expect(
+            checkConnection(DEFAULT_API_URL, new AbortController().signal),
+        ).resolves.toMatchObject({ modelLoaded: true, ocr: true });
+        expect(sendNativeMessage).toHaveBeenCalledExactlyOnceWith('com.sbcvision.local_server', {
+            action: 'start',
+        });
+        await checkConnection(DEFAULT_API_URL, new AbortController().signal);
+        expect(sendNativeMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('ne démarre rien si une API distante est indisponible', async () => {
+        const sendNativeMessage = vi.fn();
+        vi.stubGlobal('chrome', { runtime: { id: 'test', sendNativeMessage } });
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('API indisponible')));
+        await expect(
+            checkConnection('https://api.example.test', new AbortController().signal),
+        ).rejects.toMatchObject({ code: 'network_error' });
+        expect(sendNativeMessage).not.toHaveBeenCalled();
+    });
+
     it('distingue serveur joignable et perception indisponible', async () => {
         vi.stubGlobal(
             'fetch',

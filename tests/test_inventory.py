@@ -5,16 +5,21 @@ import sqlite3
 from copy import deepcopy
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from sbc_vision.sbc_engine.__main__ import main
 from sbc_vision.sbc_engine.models import CardReading, ClubItem
 from sbc_vision.sbc_engine.players import (
+    BASE_STATS,
     confirm_readings,
     find_candidates,
+    find_dom_candidates,
+    find_vision_candidates,
     list_items,
     open_database,
+    read_ea_rosters,
     save_cards,
     save_item,
     set_protected,
@@ -201,6 +206,83 @@ def test_visible_stats_distinguish_versions_and_are_rechecked_on_confirmation(
     assert list_items(db) == []
     choice["card-1"]["card_id"] = 900001
     assert confirm_readings(db, ocr_report, choice, confirmed=True) == 1
+
+
+def test_html_reconciles_verified_club_ids_without_weakening_the_fingerprint(db, fixture):
+    cards = fixture["catalogue"][:2]
+    reading = CardReading.model_validate(
+        {
+            **fixture["readings"][0],
+            "club_id": 92834,
+            "league_id": cards[0]["league_id"],
+            "nation_id": cards[0]["nation_id"],
+            "position": cards[0]["positions"][0],
+            "stats": {"PAC": 70, "SHO": 61, "PAS": 64, "DRI": 71, "DEF": 40, "PHY": 54},
+        }
+    )
+    stats = {BASE_STATS[key]: value for key, value in reading.stats.items()}
+    for candidate in cards:
+        candidate.update(ea_player_id=8001, stats=stats)
+    cards[0]["rare_type"], cards[1]["rare_type"] = 0, 3
+    cards[0]["item_score"], cards[1]["item_score"] = 400, 600
+    save_cards(db, cards)
+    assert find_dom_candidates(db, reading, "Base") == []
+    with db:
+        db.execute(
+            "INSERT INTO ea_club_rosters VALUES (?, ?, ?)",
+            (reading.club_id, reading.league_id, "[8001]"),
+        )
+    assert [c["id"] for c in find_dom_candidates(db, reading, None)] == [900001, 900002]
+    assert [c["id"] for c in find_dom_candidates(db, reading, "Base")] == [900001]
+    with_score = reading.model_copy(update={"item_score": 600})
+    assert [c["id"] for c in find_dom_candidates(db, with_score, None)] == [900002]
+    assert find_candidates(db, reading) == []
+    assert find_dom_candidates(db, reading.model_copy(update={"stats": {"PAC": 70}}), "Base") == []
+    assert find_dom_candidates(db, reading.model_copy(update={"nation_id": 999}), "Base") == []
+
+
+def test_vision_reconciles_ocr_errors_only_with_all_six_stats(db, fixture):
+    card = fixture["catalogue"][0]
+    stats = {"PAC": 72, "SHO": 61, "PAS": 64, "DRI": 71, "DEF": 40, "PHY": 54}
+    card["stats"] = {BASE_STATS[key]: value for key, value in stats.items()}
+    save_cards(db, [card])
+    reading = CardReading.model_validate(
+        {**fixture["readings"][0], "name": "Alex Exernple", "stats": stats}
+    )
+    assert find_candidates(db, reading) == []
+    assert [v["id"] for v in find_vision_candidates(db, reading)] == [900001]
+    assert find_vision_candidates(db, reading.model_copy(update={"stats": {"PAC": 72}})) == []
+    wrong_rating = reading.model_copy(update={"name": card["name"], "rating": 33})
+    assert [v["id"] for v in find_vision_candidates(db, wrong_rating)] == [900001]
+    assert find_vision_candidates(db, wrong_rating.model_copy(update={"rating": 34})) == []
+
+
+def test_public_ea_roster_requires_the_expected_teams_and_a_complete_response():
+    ratings = {"totalItems": 1, "items": [{"id": 8001, "team": {"id": 92834}}]}
+    payload = {
+        "props": {
+            "pageProps": {
+                "gameDetails": {"slug": "fc-27"},
+                "ratingDetails": ratings,
+                "ratingsFilters": {"teamGroups": [{"id": "765", "teams": [{"id": 92834}]}]},
+            }
+        }
+    }
+    request = httpx.Request("GET", "https://example.test/ratings")
+
+    def response(_):
+        return httpx.Response(
+            200,
+            request=request,
+            text=f'<script id="__NEXT_DATA__">{json.dumps(payload)}</script>',
+        )
+
+    assert read_ea_rosters(response, [92834]) == [(92834, 765, "[8001]")]
+    with pytest.raises(ValueError, match="Joueur inattendu"):
+        read_ea_rosters(response, [92835])
+    ratings["totalItems"] += 1
+    with pytest.raises(ValueError, match="incomplet"):
+        read_ea_rosters(response, [92834])
 
 
 @pytest.mark.parametrize("stats", [None, {}, {"BasePace": 70.0}])

@@ -248,6 +248,31 @@ def test_single_card_sbc_does_not_require_eleven_players_or_a_goalkeeper(client)
     assert report["verification"]["valid"]
 
 
+def test_automatic_limits_are_derived_from_the_cheapest_feasible_team(client):
+    read = client.post(
+        "/api/v1/sbc/read",
+        json={
+            "source": "dom",
+            "requirements": "Number of Players in the Squad: 1",
+            "positions": ["ST"],
+        },
+    ).json()
+    assert read["ready"]
+    response = client.post(
+        "/api/v1/sbc/solve",
+        json={
+            "expected_revision": snapshot(client)["revision"],
+            "challenge": {**read["challenge"], "budget": 0, "max_card_value": 100},
+            "automatic_limits": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()["report"]
+    assert report["verification"]["valid"]
+    assert report["solution"]["purchase_cost"] == report["challenge"]["budget"] == 400
+    assert report["challenge"]["max_card_value"] == 400
+
+
 @pytest.mark.parametrize("protect_club", [False, True])
 def test_club_preference_uses_owned_cards_then_market_if_they_are_protected(
     client, service, protect_club
@@ -307,6 +332,63 @@ def test_quick_club_search_prefers_a_lower_gold_rating_over_a_cheaper_owned_card
     assert report["selected_candidates"][0]["rating"] == 75
     assert report["solution"]["total_cost"] == 900
     assert report["verification"]["valid"]
+
+
+@pytest.mark.parametrize("value, purchase", [(999, 0), (1000, 400), (1001, 400)])
+def test_sbc_tolerates_only_a_difference_below_600_credits(client, service, value, purchase):
+    with closing(open_database(service.config.database)) as db, db:
+        db.execute("UPDATE club_items SET protected=(instance_id!='demo-002')")
+        db.execute("UPDATE cards SET data=json_set(data,'$.prices.pc',?) WHERE id=900001", (value,))
+    response = client.post(
+        "/api/v1/sbc/solve",
+        json={
+            "expected_revision": service.snapshot().revision,
+            "prefer_club": True,
+            "club_price_tolerance": 600,
+            "challenge": {
+                "positions": ["GK"],
+                "position_mode": "any",
+                "budget": 5000,
+                "market": "pc",
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["report"]["solution"]["purchase_cost"] == purchase
+
+
+def test_local_owned_cards_keep_their_estimates_when_market_prices_expire(
+    client, service, monkeypatch
+):
+    later = service.reference_time(service.challenge_document()[0]) + timedelta(hours=25)
+    monkeypatch.setattr(service, "reference_time", lambda document: later)
+    service.config = replace(service.config, mode="local", challenge_path=None)
+    with closing(open_database(service.config.database)) as db, db:
+        db.execute(
+            "UPDATE cards SET data=json_set(data,'$.source_url','https://example.test/card')"
+        )
+    workspace = service.snapshot()
+    assert any(item.value == 800 and not item.protected for item in workspace.items)
+    with closing(open_database(service.config.database)) as db:
+        assert all(c.value is None for c in service.load_pool(db, "pc", later) if not c.owned)
+    response = client.post(
+        "/api/v1/sbc/solve",
+        json={
+            "expected_revision": workspace.revision,
+            "prefer_club": True,
+            "club_price_tolerance": 600,
+            "challenge": {
+                "positions": ["GK"],
+                "position_mode": "any",
+                "budget": 5000,
+                "market": "pc",
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["report"]
+    assert result["solution"]["purchase_cost"] == 0
+    assert all(card["owned"] and card["value"] for card in result["selected_candidates"])
 
 
 @pytest.mark.parametrize("fault", [None, "stats", "duplicate", "unconfirmed", "catalogue"])

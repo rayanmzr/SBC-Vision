@@ -99,11 +99,11 @@ def test_pixel_route_detects_reads_and_persists_without_html(monkeypatch, servic
             ("ALEX EXEMPLE", 83),
             ("SAM DEMO", 75),
         ]
-        # Une statistique lue sous le seuil ne devient jamais un rapprochement confirmé.
+        # Une statistique lue sous le seuil ne devient jamais une valeur exploitable.
         for card in frame.ocr.cards:
             if card.issues:
                 assert card.issues == ["Statistiques à relire."]
-                assert not card.candidate_ids
+                assert not card.reading.stats
         assert frame.image_sha256 == hashlib.sha256(data.getvalue()).hexdigest()
         assert service.snapshot().items == before
         proof = service.config.database.parent / "vision_proof"
@@ -213,27 +213,121 @@ def test_vision_refuses_html_payload_or_missing_model():
         app.dependency_overrides.clear()
 
 
+def test_vision_keeps_identical_copies_and_counts_unread_rows(service):
+    from sbc_vision.api.sbc_workspace import VisionScanRequest
+
+    for identifier in ("first", "last"):
+        path = save_frame(service, identifier).with_suffix(".json")
+        frame = json.loads(path.read_text())
+        frame["rows"] = [
+            {
+                "element_id": f"row-{i + 1}",
+                "bbox": {"x": 10, "y": i * 18, "width": 10, "height": 15},
+                "detector": "opencv-ocr",
+                "list_index": i,
+            }
+            for i in range(3)
+        ]
+        same_card = frame["ocr"]["cards"][0]
+        frame["ocr"]["cards"].append({**same_card, "element_id": "row-2"})
+        path.write_text(json.dumps(frame))
+    result = service.record_vision(
+        VisionScanRequest(
+            capture_ids=["first", "last"],
+            complete=True,
+            actions=[{"action": "down", "capture_id": "first"}],
+        )
+    )
+    assert result["coverage_complete"]
+    assert result["cards_observed"] == 3 and result["readings"] == 2
+    assert result["unread_rows"] == [{"page": 1, "row": 3}]
+    assert {card["row"] for card in result["cards"]} == {1, 2}
+
+
+def test_vision_retains_partial_readings_without_duplicating_complete_ones(service):
+    from sbc_vision.api.sbc_workspace import VisionScanRequest
+
+    first = save_frame(service, "partial")
+    second = save_frame(service, "complete")
+    partial = json.loads(first.with_suffix(".json").read_text())
+    complete = json.loads(second.with_suffix(".json").read_text())
+    card = partial["ocr"]["cards"][0]
+    card["issues"] = ["Statistiques à relire."]
+    partial["ocr"]["cards"].append(
+        {
+            **card,
+            "candidate_ids": [],
+            "reading": {**card["reading"], "name": "Zoé Exemple", "rating": 74},
+        }
+    )
+    complete["ocr"]["cards"][0]["reading"]["stats"] = {"PAC": 75}
+    first.with_suffix(".json").write_text(json.dumps(partial))
+    second.with_suffix(".json").write_text(json.dumps(complete))
+    result = service.record_vision(
+        VisionScanRequest(capture_ids=["partial", "complete"], complete=False)
+    )
+    assert result["readings"] == 2 and result["identified"] == 1 and result["uncertain"] == 0
+    assert result["cards"][0]["reading"]["stats"] == {"PAC": 75}
+    assert result["cards"][1]["issues"] == ["Statistiques à relire."]
+
+
+@pytest.mark.parametrize("second, expected", [("77", True), ("71", False)])
+def test_club_rating_separates_two_digits_and_rejects_disagreement(monkeypatch, second, expected):
+    from sbc_vision.contracts.geometry import BoundingBox
+    from sbc_vision.sbc_engine.ocr import retry_club_rating_glyphs
+
+    image = Image.new("L", (42, 34), "white")
+    draw = ImageDraw.Draw(image)
+    for x in (8, 24):
+        draw.line((x, 7, x + 10, 7, x + 3, 24), fill="black", width=3)
+
+    def read(_, *, psm, **kwargs):
+        return [{"text": "77" if psm == 7 else second, "confidence": 0.9}]
+
+    monkeypatch.setattr("sbc_vision.sbc_engine.ocr.ocr_words", read)
+    box = BoundingBox(x=6, y=8, width=33, height=21)
+    assert bool(retry_club_rating_glyphs(image, box, "eng")) is expected
+
+
+@pytest.mark.parametrize("second, expected", [("81", True), ("87", False)])
+def test_club_rating_retry_requires_agreement(monkeypatch, second, expected):
+    from sbc_vision.contracts.geometry import BoundingBox
+    from sbc_vision.sbc_engine.ocr import retry_club_rating
+
+    read = Mock(
+        side_effect=[
+            [{"text": "81", "confidence": 0.6}],
+            *[[{"text": second, "confidence": 0.85}]] * 2,
+        ]
+    )
+    monkeypatch.setattr("sbc_vision.sbc_engine.ocr.ocr_words", read)
+    result = retry_club_rating(
+        Image.new("L", (100, 100), "white"), BoundingBox(x=20, y=20, width=30, height=20), "eng"
+    )
+    assert bool(result) is expected
+
+
 @pytest.mark.parametrize("heading,expected", [("SBC", "other"), ("Club", "club")])
 def test_club_navigation_does_not_confuse_sidebar_or_sbc_players_tab(
     monkeypatch, heading, expected
 ):
     from sbc_vision.perception.club_vision import observe_club
 
-    def word(text, x, y, line):
+    def word(text, x, y, line, confidence=0.96):
         return {
             "text": text,
             "x": x,
             "y": y,
             "width": 80,
             "height": 22,
-            "confidence": 0.96,
+            "confidence": confidence,
             "line": (line, 1, 1),
         }
 
     global_words = [
         word(heading, 112, 60, 1),
-        word("Club", 25, 520, 2),
-        word("Players", 480, 150, 3),
+        word("Club", 25, 520, 2, confidence=0.78),
+        word("Players", 480, 150, 3, confidence=0.72),
     ]
     reader = Mock(side_effect=[global_words, [word("Players", 380, 190, 4)]])
     monkeypatch.setattr("sbc_vision.perception.club_vision.ocr_words", reader)

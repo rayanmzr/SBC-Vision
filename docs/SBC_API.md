@@ -118,7 +118,9 @@ Le sélecteur de l'accueil propose **Vision + OCR uniquement**. Ce parcours envo
 exclusivement des PNG à `POST /api/v1/perception/club-analyze?capture_id=...`.
 Le détecteur YOLO et le complément OpenCV/OCR repèrent les cartes ; Tesseract lit
 noms, notes et statistiques, ainsi que les libellés Club, Players, Previous et Next.
-Les lignes non lisibles restent incertaines. Le JSON `vision-frame.schema.json`
+Le scan conserve le nom et la note quand ils sont fiables, même si les statistiques
+doivent être relues. La note incertaine peut être relue avec deux segmentations OCR
+concordantes. Le JSON `vision-frame.schema.json`
 indique les boîtes, la provenance de chaque détection et le résultat OCR brut.
 
 Le contrôleur utilise les coordonnées visuelles, vérifie les pixels avant chaque clic,
@@ -127,7 +129,8 @@ et la géométrie de défilement ; il ne lit ni sélecteurs, ni textes, ni attri
 joueurs. L'algorithme est prévu pour la liste anglaise de la Web App EA sur ordinateur,
 avec des régions proportionnelles à ce format ; il ne constitue pas un parseur
 universel d'interfaces. Un changement d'écran non reconnu arrête le parcours ; aucun
-repli vers le lecteur HTML n'est autorisé. Le budget est de 120 captures par défaut.
+repli vers le lecteur HTML n'est autorisé. Le parcours s'arrête à la fin de la dernière
+page, sur une pagination bloquée ou après 500 captures au maximum.
 
 L'API conserve les PNG et leurs JSON dans `vision_proof/`, à côté de SQLite. Chaque
 JSON contient le SHA-256 de son image. `POST /api/v1/sbc/vision-scan` accepte uniquement
@@ -135,12 +138,24 @@ les identifiants de ces preuves, les actions et l'état de fin ; il vérifie les
 et justifie les actions depuis leurs boîtes. La fin du parcours demande deux images
 de liste identiques après un défilement vers le bas, sans bouton Next reconnu.
 La table `vision_scans` et le fichier `scan-*.json` conservent le relevé.
+Quand la barre de défilement et les contours des cartes sont lisibles, chaque
+ligne reçoit un indice par page. Les captures successives se recoupent par cet
+indice et deux exemplaires visuellement identiques restent comptés sur deux
+lignes. Le bilan affiche le nombre de lignes repérées, les cartes lues et les
+lignes à relire. Le défilement ralentit quand une lecture manque.
+La relecture des noms utilise aussi le modèle Tesseract `script/Latin` quand il
+est installé. Le lanceur macOS accepte un dossier privé `data/processed/tessdata`
+contenant `eng.traineddata` et `script/Latin.traineddata`. Les fichiers sont
+disponibles dans le [dépôt officiel des modèles](https://github.com/tesseract-ocr/tessdata_fast).
 
-Les lectures dédupliquées ne prouvent pas les quantités d'exemplaires. Ce mode ne
-confirme ni prêt, ni équipe active, ni type spécial depuis une information absente
-des pixels. Il ne remplace pas `club_items` et ne change aucune protection. Pour le
-jury, rapprocher chaque JSON de son PNG local ; distinguer lecture OCR, rapprochement
-au catalogue et identité d'exemplaire. Ces preuves privées sont ignorées par Git.
+Ce mode lit les attributs visibles et conserve ses résultats dans un relevé de
+démonstration. Le rapprochement au catalogue et la confirmation de chaque exemplaire
+restent nécessaires pour l'inventaire utilisé par le solveur. Les preuves privées
+associent chaque JSON à son PNG local et sont ignorées par Git.
+Le rapprochement compare les six statistiques et peut départager des versions
+grâce aux écussons, aux logos de ligue et aux drapeaux concordants sur d'autres
+cartes du relevé. Une note rapprochée par les statistiques est affichée à côté
+de la note lue. Plusieurs versions compatibles restent en attente.
 Les tests hors ligne utilisent des images et des cartes fictives ; ils ne mesurent
 pas la précision sur un jeu de captures EA indépendant.
 
@@ -180,10 +195,15 @@ cartes importées sous protection. Les copies manuelles provoquent un refus : le
 rapprochement avec le comptage DOM doit être explicite. Un scan partiel ne remplace
 pas cet inventaire. Les cartes évoluées absentes du catalogue restent en attente.
 
-Les prêts sont détectés dans le HTML et exclus de l'import utilisable en SBC. Les
-attributs de logos restent confrontés strictement au catalogue : un identifiant
-EA différent ne doit pas être assimilé à un identifiant fournisseur sans table de
-correspondance vérifiée. Les prix absents ou périmés restent inconnus.
+Le scan HTML exclut les prêts de l'inventaire utilisé pour les SBC. Quand FUTBIN
+et la Web App affichent des identifiants de club différents, le nom, la note, le
+poste, la ligue, la nationalité et les six statistiques doivent concorder. L'API
+vérifie aussi que le joueur figure dans l'effectif publié par EA pour ce club et
+cette ligue. La vérification utilise l'identifiant du portrait FUTBIN et garde
+l'effectif public dans le cache SQLite. Le contrôleur vérifie ensuite
+l'exemplaire avec les attributs lus dans la Web App. Si le relevé inclut le score
+d'article, il sert à départager les versions. Les versions ambiguës restent en
+attente et les prix absents ou périmés restent inconnus.
 
 Le 20 novembre, un parcours réel en lecture a relevé neuf pages et 163 cartes, dont
 six prêts. Treize lectures OCR exploitables concordent en nom/note avec les lignes
@@ -213,19 +233,24 @@ de collectif, `/read` choisit `position_mode: "any"` : une carte peut être hors
 Avec collectif, le profil reste limité aux postes préférés ; les anciens JSON gardent
 ce comportement par défaut. Le contrôleur retire le filtre de poste pour une recherche libre.
 
-L'accueil demande `prefer_club: true` à `/solve`. Le moteur consacre au plus la moitié du
-temps demandé à une recherche limitée aux cartes autorisées du club, sous le même plafond
-de valeur. Si elle n'aboutit pas, il utilise le temps restant pour le pool avec achats.
+L'accueil demande `automatic_limits: true` et `club_price_tolerance: 600` à `/solve`.
+Le moteur cherche le coût total ajusté le plus bas. Le classement favorise une carte
+possédée si son surcoût est inférieur à 600 crédits. À coût ajusté égal, la valeur de
+la carte la plus chère départage les équipes. Le rapport donne le montant d'achat et
+la valeur maximale réellement nécessaires à la composition proposée. En mode local,
+le dernier prix connu d'une carte possédée reste une estimation après 24 h. Les achats
+exigent un prix récent.
 Le champ `report.selection_scope` indique `club` ou `club_and_market` : le statut optimal
 porte sur le pool retenu, pas sur une comparaison globale entre ces deux stratégies.
 Les appels sans cette préférence conservent l'optimisation économique du pool complet.
 
-Dans cette recherche limitée au club, les défis sans collectif privilégient la somme
+Avec l'option historique `prefer_club` seule, la recherche commence dans le club. Les défis sans collectif privilégient la somme
 des notes la plus basse parmi les cartes admissibles, puis le coût économique à note
 totale égale. Le plafond par carte et toutes les conditions restent appliqués. Les deux
 étapes partagent le délai de recherche ; si la seconde expire, une solution conservée
 reste `feasible`. `selection_priority: "rating_then_value"` indique cette préférence.
-Avec collectif ou dans le pool incluant les achats, la priorité reste le coût.
+Avec collectif ou dans le pool incluant les achats, la priorité revient au coût ajusté.
+Le journal d'activité et la connexion sont accessibles depuis les options de l'extension dans Chrome.
 
 L'accueil utilise `protection_policy: "active_squad"` et fournit `active` pour chaque
 ligne. Le marqueur d'équipe est distinct de la sélection visuelle. Seuls les joueurs

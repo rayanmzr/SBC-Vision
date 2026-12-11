@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sbc_vision.contracts.geometry import BoundingBox
 
+STATS_UNCERTAIN = "Statistiques à relire."
+
 
 class StrictModel(BaseModel):
     # Une lecture invalide doit être corrigée plutôt que convertie silencieusement.
@@ -93,7 +95,9 @@ class Condition(StrictModel):
     ]
     op: Literal["min", "max", "exact"] = "min"
     value: int = Field(ge=0, le=1_000_000_000)
-    target: int | str | None = None
+    target: int | str | Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=2)] | None = (
+        None
+    )
     text: str = ""
 
     @model_validator(mode="after")
@@ -102,7 +106,14 @@ class Condition(StrictModel):
             raise ValueError("La note doit être comprise entre 1 et 99.")
         if self.metric == "chemistry" and self.value > 33:
             raise ValueError("Le collectif ne peut pas dépasser 33.")
-        if self.metric in {"nation", "league", "club", "rated"} and type(self.target) is not int:
+        if isinstance(self.target, list):
+            if self.metric not in {"nation", "league", "club"} or len(self.target) != len(
+                set(self.target)
+            ):
+                raise ValueError(
+                    "Une alternative doit réunir des identifiants distincts du même type."
+                )
+        elif self.metric in {"nation", "league", "club", "rated"} and type(self.target) is not int:
             raise ValueError("Cette condition doit indiquer un identifiant ou une note cible.")
         if self.metric == "quality" and self.target not in {"BRONZE", "SILVER", "GOLD"}:
             raise ValueError("Qualité de carte inconnue.")

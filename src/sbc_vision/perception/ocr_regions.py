@@ -28,7 +28,13 @@ class RegionOcrReader:
         self.slot = BoundedSemaphore(1)
 
     def analyze(
-        self, data: bytes, request: OcrAnalysisRequest, database: Path | None = None, *, words=None
+        self,
+        data: bytes,
+        request: OcrAnalysisRequest,
+        database: Path | None = None,
+        *,
+        words=None,
+        club_vision=False,
     ) -> OcrAnalysisResponse:
         # Le verrou appartient au worker : une annulation HTTP ne libère pas un calcul en cours.
         if not self.slot.acquire(blocking=False):
@@ -47,8 +53,13 @@ class RegionOcrReader:
                     db,
                     lang=self.language,
                     minimum=request.minimum_confidence,
+                    club_vision=club_vision,
                     regions=self.ocr.read_regions(
-                        BytesIO(data), request.specification, lang=self.language, words=words
+                        BytesIO(data),
+                        request.specification,
+                        lang=self.language,
+                        words=words,
+                        club_vision=club_vision,
                     )
                     if words is not None
                     else None,

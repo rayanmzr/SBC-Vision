@@ -20,9 +20,10 @@ export type VisionFrame = {
     image_sha256: string;
     list_bbox: Box | null;
     controls: Partial<Record<Control, Box>>;
-    rows: Array<{ element_id: string; bbox: Box; detector: string }>;
+    rows: Array<{ element_id: string; bbox: Box; detector: string; list_index?: number | null }>;
     ocr?: {
         cards: Array<{
+            element_id: string;
             reading: { name: string; rating: number } | null;
             issues: string[];
             candidate_ids: number[];
@@ -37,6 +38,16 @@ export type VisionReport = {
     uncertain: number;
     complete: boolean;
     inventory_updated: false;
+    cards_observed?: number;
+    coverage_complete?: boolean;
+    unread_rows?: Array<{ page: number; row: number }>;
+    cards?: Array<{
+        element_id: string;
+        reading: { capture_id: string; name: string; rating: number; position?: string | null };
+        catalogue_rating?: number;
+        issues: string[];
+        candidate_ids: number[];
+    }>;
 };
 
 // Actionneur générique : aucun nom, attribut de joueur, sélecteur ou HTML n'est lu.
@@ -71,7 +82,13 @@ export function visionPointInTab(command: {
     } else if (type === 'click') {
         for (const event of ['mousedown', 'mouseup', 'click'])
             target.dispatchEvent(
-                new MouseEvent(event, { bubbles: true, button: 0, clientX: x, clientY: y }),
+                new MouseEvent(event, {
+                    bubbles: true,
+                    button: 0,
+                    buttons: event === 'mousedown' ? 1 : 0,
+                    clientX: x,
+                    clientY: y,
+                }),
             );
     } else throw new Error('Action vision inconnue.');
     return true;
@@ -94,7 +111,7 @@ export async function scanVision(
     base: string,
     signal: AbortSignal,
     progress: (message: string) => void,
-    maxFrames = 120,
+    maxFrames = 500,
 ): Promise<VisionReport> {
     if (!Number.isInteger(maxFrames) || maxFrames < 3 || maxFrames > 500)
         throw new Error('Le parcours vision demande entre 3 et 500 captures.');
@@ -144,27 +161,22 @@ export async function scanVision(
         return true;
     }
     async function act(action: Control | 'up' | 'down') {
+        if (captureIds.length >= maxFrames) return false;
         if (!frame || !capture) throw new Error('Capture absente.');
         const scroll = action === 'up' || action === 'down',
             box = scroll ? frame.list_bbox : frame.controls[action];
         if (!box) throw new Error('Commande non reconnue dans les pixels.');
         if (!scroll) {
-            // Revoir l'image avant chaque clic : aucune action si l'interface a changé.
-            const area = frame.list_bbox ?? {
-                    x: 0,
-                    y: 0,
-                    width: capture.width,
-                    height: capture.height,
-                },
-                before = await pixelHash(capture, area),
-                button = await pixelHash(capture, box),
-                fresh = await captureActiveTab(signal);
+            // Le bouton doit être identique. Pour la pagination, vérifier aussi la liste.
+            const area = frame.list_bbox;
+            const fresh = await captureActiveTab(signal);
             try {
                 if (
+                    !sameContext(fresh.context, capture.context) ||
                     fresh.width !== capture.width ||
                     fresh.height !== capture.height ||
-                    (await pixelHash(fresh, area)) !== before ||
-                    (await pixelHash(fresh, box)) !== button
+                    (await pixelHash(fresh, box)) !== (await pixelHash(capture, box)) ||
+                    (area && (await pixelHash(fresh, area)) !== (await pixelHash(capture, area)))
                 )
                     throw new Error('L’image a changé avant le clic vision.');
             } finally {
@@ -175,6 +187,22 @@ export async function scanVision(
             context = await activeContext(signal);
         if (!sameContext(context, capture.context)) throw new Error('L’onglet a changé.');
         signal.throwIfAborted();
+        const row = scroll && frame.rows.find((row) => row.list_index != null);
+        const hasUnread =
+            row &&
+            frame.rows.some(
+                (row) =>
+                    !frame?.ocr?.cards.some(
+                        (card) => card.element_id === row.element_id && card.reading,
+                    ),
+            );
+        const scrollStep = row
+            ? Math.min(
+                  context.viewport.height * 0.38,
+                  ((row.bbox.height * context.viewport.height) / frame.image.height) *
+                      (hasUnread ? 1.35 : 2.2),
+              )
+            : context.viewport.height * 0.38;
         const results = await chrome.scripting.executeScript({
             target: { tabId: initial.tabId, documentIds: [initial.documentId] },
             func: visionPointInTab,
@@ -182,7 +210,7 @@ export async function scanVision(
                 {
                     type: scroll ? 'scroll' : 'click',
                     ...point,
-                    amount: action === 'up' ? -100000 : context.viewport.height * 0.38,
+                    amount: action === 'up' ? -100000 : scrollStep,
                 },
             ],
         });
@@ -191,46 +219,48 @@ export async function scanVision(
         actions.push({ capture_id: frame.capture_id, action });
         await new Promise((resolve) => setTimeout(resolve, 350));
         signal.throwIfAborted();
+        return observe();
+    }
+    async function waitForScreen(ready: (screen: VisionFrame) => boolean) {
+        for (let attempt = 0; frame && !ready(frame) && attempt < 4; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            if (!(await observe())) break;
+        }
     }
     try {
         await observe();
-        for (let i = 0; frame?.scene !== 'players' && i < 3; i++) {
-            const control =
-                frame?.scene === 'club' && frame.controls.players
-                    ? 'players'
-                    : frame?.scene === 'other' && frame.controls.club
-                      ? 'club'
-                      : null;
-            if (!control)
-                throw new Error(
-                    'Ouvrir « Club → Players » : la vision ne reconnaît pas cet écran.',
-                );
-            await act(control);
-            await observe();
+        if (frame?.scene !== 'players') {
+            progress('Ouverture du club par Vision + OCR…');
+            await waitForScreen((screen) => screen.scene !== 'other' || !!screen.controls.club);
+            if (frame?.scene === 'other' && frame.controls.club && (await act('club'))) {
+                await waitForScreen((screen) => screen.scene !== 'other');
+            }
+            await waitForScreen((screen) => screen.scene !== 'club' || !!screen.controls.players);
+            if (frame?.scene === 'club' && frame.controls.players && (await act('players'))) {
+                await waitForScreen((screen) => screen.scene === 'players');
+            }
         }
-        if (frame?.scene !== 'players') throw new Error('La liste du club n’est pas reconnue.');
+        if (frame?.scene !== 'players')
+            throw new Error('Ouvrir « Club → Players » : la vision ne reconnaît pas cet écran.');
         let previousPages = 0;
         while (frame.controls.previous && previousPages++ < 50) {
-            await act('previous');
-            if (!(await observe())) break;
+            const previous = frame.screen_hash;
+            if (!(await act('previous')) || frame.screen_hash === previous) break;
         }
         if (frame.controls.previous)
             throw new Error('La vision n’a pas pu revenir à la première page.');
         await act('up');
-        await observe();
         while (captureIds.length < maxFrames && frame?.scene === 'players') {
             const before = frame.screen_hash;
-            await act('down');
-            if (!(await observe())) break;
+            if (!(await act('down')) || frame.scene !== 'players') break;
             if (frame.screen_hash !== before) continue;
             if (!frame.controls.next) {
                 complete = true;
                 break;
             }
-            await act('next');
-            if (!(await observe())) break;
-            await act('up');
-            if (!(await observe())) break;
+            if (!(await act('next')) || frame.scene !== 'players' || frame.screen_hash === before)
+                break;
+            if (!(await act('up'))) break;
         }
         const result = (await requestJson(
             base,

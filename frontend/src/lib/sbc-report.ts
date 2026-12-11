@@ -4,7 +4,7 @@ export type Condition = {
     metric: string;
     op?: 'min' | 'max' | 'exact';
     value: number;
-    target?: string | number | null;
+    target?: string | number | number[] | null;
     text?: string;
 };
 export type Candidate = {
