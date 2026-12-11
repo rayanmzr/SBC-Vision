@@ -31,11 +31,12 @@ POSITIONS = {
 }
 
 
-def ocr_words(image, *, lang, scale, psm=11, x=0, y=0, digits=False):
+def ocr_words(image, *, lang, scale, psm=11, x=0, y=0, digits=False, alphabet=""):
+    alphabet = "0123456789" if digits else alphabet
     data = pytesseract.image_to_data(
         image,
         lang=lang,
-        config=f"--psm {psm}" + (" -c tessedit_char_whitelist=0123456789" if digits else ""),
+        config=f"--psm {psm}" + (f" -c tessedit_char_whitelist={alphabet}" if alphabet else ""),
         output_type=pytesseract.Output.DICT,
         timeout=20,
     )
@@ -52,6 +53,15 @@ def ocr_words(image, *, lang, scale, psm=11, x=0, y=0, digits=False):
         for i, text in enumerate(data["text"])
         if text.strip()
     ]
+
+
+def valid_stats_text(text):
+    tokens = text.upper().split()
+    return (
+        len(tokens) == 12
+        and tokens[:6] in [list(BASE_STATS)[:6], list(BASE_STATS)[6:]]
+        and all(re.fullmatch(r"\d{1,2}", n) for n in tokens[6:])
+    )
 
 
 def retry_club_rating(image, box, lang):
@@ -441,6 +451,9 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=Fa
         rating_bad = region.field == "rating" and not re.fullmatch(
             r"[1-9]\d?", " ".join(w["text"] for w in selected)
         )
+        stats_bad = region.field == "stats" and not valid_stats_text(
+            "\n".join(" ".join(line) for line in lines.values())
+        )
         if region.field in {
             "name",
             "rating",
@@ -448,13 +461,21 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=Fa
             "stats",
             "item_score",
             "requirements",
-        } and (rating_bad or min((w["confidence"] for w in selected), default=0) < 0.75):
+        } and (
+            rating_bad or stats_bad or min((w["confidence"] for w in selected), default=0) < 0.75
+        ):
             # Les petits chiffres demandent plus de pixels et une marge sur les fonds décorés.
-            scale, margin = (6, 5) if region.field == "rating" else (3, 0)
+            scale, margin = (
+                (6, 5)
+                if region.field == "rating"
+                else (6, 2)
+                if region.field == "position"
+                else (3, 0)
+            )
             crop = prepared.crop(
                 (box.x * 2, box.y * 2, (box.x + box.width) * 2, (box.y + box.height) * 2)
             ).resize((box.width * scale, box.height * scale), Image.Resampling.LANCZOS)
-            if region.field == "rating":
+            if region.field in {"rating", "position"}:
                 # Uniformiser la polarité : les notes peuvent être noires ou blanches sur la carte.
                 # Partir des pixels d'origine évite deux rééchantillonnages des petits chiffres.
                 crop = original.crop((box.x, box.y, box.x + box.width, box.y + box.height)).resize(
@@ -464,7 +485,9 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=Fa
                 if ImageStat.Stat(crop).median[0] < 128:
                     crop = ImageOps.invert(crop)
             crop = ImageOps.expand(
-                crop, border=margin * scale, fill=255 if region.field == "rating" else 0
+                crop,
+                border=margin * scale,
+                fill=255 if region.field in {"rating", "position"} else 0,
             )
             retry = ocr_words(
                 crop,
@@ -497,11 +520,13 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=Fa
                         y=box.y,
                     )
             # Une seconde lecture ne devient jamais fiable simplement parce qu'elle est différente.
-            retry_valid = region.field != "rating" or re.fullmatch(
-                r"[1-9]\d?", " ".join(w["text"] for w in retry)
+            retry_text = " ".join(w["text"] for w in retry)
+            retry_valid = (region.field != "rating" or re.fullmatch(r"[1-9]\d?", retry_text)) and (
+                region.field != "stats" or valid_stats_text(retry_text)
             )
             if retry_valid and (
                 rating_bad
+                or stats_bad
                 or min((w["confidence"] for w in retry), default=0)
                 > min((w["confidence"] for w in selected), default=0)
             ):
@@ -542,6 +567,10 @@ def read_regions(path, spec: OcrInput, *, lang="eng", words=None, club_vision=Fa
         if (
             club_vision
             and region.field == "stats"
+            and (
+                min((w["confidence"] for w in selected), default=0) < 0.75
+                or not valid_stats_text(" ".join(" ".join(line) for line in lines.values()))
+            )
             and (retry := club_stat_line(original, box, selected, lang))
         ):
             labels, selected = retry
@@ -614,14 +643,9 @@ def analyze(
                     tokens = stats["text"].upper().split()
                     labels, numbers = tokens[:6], tokens[6:]
                     if (
-                        (
-                            stats["confidence"] < minimum
-                            and not (club_vision and stats.get("method") == "stat-columns")
-                        )
-                        or len(numbers) != 6
-                        or labels not in [list(BASE_STATS)[:6], list(BASE_STATS)[6:]]
-                        or any(not re.fullmatch(r"\d{1,2}", n) for n in numbers)
-                    ):
+                        stats["confidence"] < minimum
+                        and not (club_vision and stats.get("method") == "stat-columns")
+                    ) or not valid_stats_text(stats["text"]):
                         issues.append(STATS_UNCERTAIN)
                     else:
                         values["stats"] = dict(zip(labels, map(int, numbers), strict=True))
@@ -748,6 +772,7 @@ def parse_requirements(text, db, *, positions, market, budget):
     labels = {
         "players": ["number of players", "number of players in the squad", "nombre de joueurs"],
         "rating": ["player rating", "minimum ovr", "note individuelle", "note des joueurs"],
+        "totw": ["team of the week", "totw", "joueurs équipe de la semaine"],
         "rare": ["rare players", "joueurs rares", "cartes rares"],
         "nations": ["nationalities", "nationalities in squad", "nationalites", "countries regions"],
         "leagues": ["leagues", "leagues in squad", "ligues", "championnats"],
@@ -791,6 +816,9 @@ def parse_requirements(text, db, *, positions, market, budget):
             if count:
                 level = {"or": "gold", "argent": "silver"}.get(count[1].lower(), count[1].lower())
                 line = f"{level} players: {count[2]}"
+            line = re.sub(
+                r"^(Team of the Week|TOTW)\s*:\s*(.+?)\s+Players$", r"\1: \2", line, flags=re.I
+            )
             quality = re.fullmatch(
                 r"(?:player quality|qualit[eé] des joueurs)\s*:\s*"
                 r"(?:(min(?:imum)?|max(?:imum)?|exact(?:ly|ement)?)\.?\s+)?"

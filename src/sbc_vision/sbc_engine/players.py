@@ -72,6 +72,7 @@ def import_file(db, path):
                 card_id=card["id"],
                 owned=False,
                 value=price,
+                is_totw=card.get("is_totw"),
                 club_id=card.get("club_id"),
                 card_level=card.get("card_level"),
                 item_score=card.get("item_score"),
@@ -959,7 +960,8 @@ def save_dom_scan(db, document, *, confirmed=False):
     if (
         confirmed
         and db.execute(
-            "SELECT 1 FROM club_items WHERE instance_id NOT LIKE 'dom:%' LIMIT 1"
+            "SELECT 1 FROM club_items WHERE instance_id NOT LIKE 'dom:%' "
+            "AND instance_id NOT LIKE 'vision:%' LIMIT 1"
         ).fetchone()
     ):
         raise ValueError("L'inventaire contient des copies manuelles : rapprochement nécessaire.")
@@ -968,6 +970,7 @@ def save_dom_scan(db, document, *, confirmed=False):
     previous = {item["card_id"]: item for item in known}
     previous_counts = Counter(item["card_id"] for item in known)
     new_counts = Counter(card["candidate_ids"][0] for card in usable)
+    protected_versions = {item["card_id"] for item in known if item["protected"]}
     for card in usable:
         version = card["candidate_ids"][0]
         counts[version] += 1
@@ -977,7 +980,10 @@ def save_dom_scan(db, document, *, confirmed=False):
                 instance_id=f"dom:{version}:{counts[version]}",
                 card_id=version,
                 # L'accueil protège l'équipe active ; les anciens imports gardent leur politique.
-                protected=any(c.get("active") and version in c["candidate_ids"] for c in cards)
+                protected=(
+                    version in protected_versions
+                    or any(c.get("active") and version in c["candidate_ids"] for c in cards)
+                )
                 if active_policy
                 else previous[version]["protected"]
                 if previous_counts[version] == new_counts[version] == 1
@@ -1020,10 +1026,27 @@ def save_dom_scan(db, document, *, confirmed=False):
             ),
         )
         if confirmed:
-            # Seul un parcours complet remplace le précédent comptage DOM.
-            db.execute("DELETE FROM club_items WHERE instance_id LIKE 'dom:%'")
+            save_inventory_snapshot(db, {"observation": document, "report": report})
+            db.execute(
+                "DELETE FROM club_items WHERE instance_id LIKE 'dom:%' "
+                "OR instance_id LIKE 'vision:%'"
+            )
             save_items(db, items, confirmed=True)
+        elif db.execute("SELECT 1 FROM sqlite_master WHERE name='inventory_state'").fetchone():
+            previous_state = db.execute("SELECT data FROM inventory_state WHERE id=1").fetchone()
+            if previous_state:
+                state = json.loads(previous_state[0])
+                state["placement_pending"] = document["capture_id"]
+                save_inventory_snapshot(db, state)
     return report
+
+
+def save_inventory_snapshot(db, document):
+    """Le dernier inventaire confirmé reste distinct des relevés encore à vérifier."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS inventory_state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    db.execute("INSERT OR REPLACE INTO inventory_state VALUES (1, ?)", (json.dumps(document),))
 
 
 def card_category(card):
@@ -1111,6 +1134,7 @@ def load_pool(
                 chemistry_kind=card.get("chemistry_kind", "unsupported"),
                 max_quantity=1 if owned else card.get("market_quantity", 1),
                 is_rare=card["is_rare"],
+                is_totw=card.get("is_totw"),
                 owned=owned,
                 protected=protected,
                 value=value,

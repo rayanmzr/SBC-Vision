@@ -1,5 +1,6 @@
 """Adaptateur HTTP du moteur SBC de Rayan, sans capture ni action sur EA."""
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore
 from time import monotonic
@@ -20,9 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sbc_vision.contracts.ocr import OcrAnalysisResponse, VisionFrame
 from sbc_vision.sbc_engine.models import STATS_UNCERTAIN, Candidate, CardObservation, Challenge
 
+from . import vision_inventory
+
 router = APIRouter(prefix="/api/v1/sbc", tags=["sbc"])
 solve_slot = BoundedSemaphore(1)
 MAX_BUDGET = 1_000_000_000
+SIMULATOR_DATABASE_ID = int.from_bytes(b"SBCS", "big")
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,7 @@ class SbcConfig:
     database: Path
     challenge_path: Path | None
     mode: Literal["demo", "local"]
+    simulator: bool = False
 
 
 class WorkspaceSnapshot(BaseModel):
@@ -41,6 +47,8 @@ class WorkspaceSnapshot(BaseModel):
     challenge_issues: list[str]
     protection_policy: Literal["preserve", "active_squad"] = "preserve"
     active_squad_keys: list[str] = Field(default_factory=list)
+    inventory_source: Literal["dom", "vision"] | None = None
+    inventory_scan_id: str | None = None
 
 
 class ProtectionRequest(BaseModel):
@@ -64,7 +72,7 @@ class SolveRequest(BaseModel):
 
 class SbcReadingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    source: Literal["dom"]
+    source: Literal["dom", "vision"]
     requirements: str = Field(min_length=1, max_length=16000)
     positions: list[str] = Field(min_length=1, max_length=11)
     market: Literal["pc", "ps"] = "pc"
@@ -152,17 +160,26 @@ def fail(status: int, code: str, message: str) -> HTTPException:
 
 def get_sbc_config() -> SbcConfig | None:
     mode, database = os.getenv("SBC_ENGINE_MODE"), os.getenv("SBC_ENGINE_DATABASE")
-    if mode not in {"demo", "local"} or not database:
+    if mode not in {"demo", "local", "simulator"} or not database:
         return None
     challenge = os.getenv("SBC_ENGINE_CHALLENGE")
     return SbcConfig(
         database=Path(database).expanduser().resolve(),
         challenge_path=Path(challenge).expanduser().resolve() if challenge else None,
-        mode=mode,
+        mode="demo" if mode == "simulator" else mode,
+        simulator=mode == "simulator",
     )
 
 
 def sbc_available(config: SbcConfig | None) -> bool:
+    if config and config.simulator:
+        # Les preuves et les scans doivent rester attachés à la base du scénario.
+        try:
+            with closing(sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)) as db:
+                if db.execute("PRAGMA application_id").fetchone()[0] != SIMULATOR_DATABASE_ID:
+                    return False
+        except sqlite3.Error:
+            return False
     return bool(
         config
         and config.database.is_file()
@@ -254,6 +271,10 @@ class SbcWorkspace:
 
     @staticmethod
     def scan_document(db):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='inventory_state'").fetchone():
+            row = db.execute("SELECT data FROM inventory_state WHERE id=1").fetchone()
+            if row:
+                return json.loads(row[0])
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='club_scans'").fetchone()
         row = (
             db.execute("SELECT data FROM club_scans ORDER BY rowid DESC LIMIT 1").fetchone()
@@ -274,12 +295,15 @@ class SbcWorkspace:
         issues, cards = [], []
         selected = {c["key"]: c for c in report["selected_candidates"]}
         scan = self.scan_document(db)
-        if self.config.mode != "local" or not scan or not scan["report"]["inventory_updated"]:
+        if (self.config.mode != "local" and not self.config.simulator) or not (
+            scan and scan["report"]["inventory_updated"] and not scan.get("placement_pending")
+        ):
             return {
                 "cards": [],
                 "issues": ["Scanner et confirmer le club réel avant le placement."],
             }
         observed = scan["report"]["cards"]
+        source = f"{scan['report'].get('source', 'dom')}:{scan['observation']['capture_id']}:"
         for assignment in report["solution"]["assignments"]:
             candidate = selected[assignment["candidate_key"]]
             if not candidate["owned"]:
@@ -294,9 +318,7 @@ class SbcWorkspace:
             match = [
                 c
                 for c in observed
-                if item
-                and item["source_observation"]
-                == f"dom:{scan['observation']['capture_id']}:{c['reading']['element_id']}"
+                if item and item["source_observation"] == source + c["reading"]["element_id"]
             ]
             reading = match[0]["reading"] if len(match) == 1 else None
             if (
@@ -356,6 +378,8 @@ class SbcWorkspace:
             challenge_issues=issues,
             protection_policy=(scan or {}).get("report", {}).get("protection_policy", "preserve"),
             active_squad_keys=[c.key for c in pool if c.owned and c.card_id in active_versions],
+            inventory_source=(scan or {}).get("report", {}).get("source"),
+            inventory_scan_id=(scan or {}).get("observation", {}).get("capture_id"),
         )
 
     def protect(self, request: ProtectionRequest) -> WorkspaceSnapshot:
@@ -527,7 +551,7 @@ class SbcWorkspace:
             solve_slot.release()
 
     def record_scan(self, request: ClubScanRequest) -> dict:
-        if self.config.mode != "local":
+        if self.config.mode != "local" and not self.config.simulator:
             raise fail(409, "local_inventory_required", "Le scan EA exige une base en mode local.")
         document, challenge, _ = self.challenge_document()
         observation = request.model_dump(exclude={"expected_revision", "confirmed"})
@@ -553,10 +577,25 @@ class SbcWorkspace:
         return {**report, "expected_revision": self.snapshot().revision}
 
     def record_vision(self, request: VisionScanRequest):
-        if self.config.mode != "local":
+        if self.config.mode != "local" and not self.config.simulator:
             raise fail(409, "vision_local_only", "Les preuves vision utilisent une base locale.")
         if len(set(request.capture_ids)) != len(request.capture_ids):
             raise fail(422, "vision_replayed", "Une capture ne peut pas servir deux fois.")
+        with closing(self.players.open_database(self.config.database)) as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='vision_scans'").fetchone()
+            row = (
+                db.execute(
+                    "SELECT data FROM vision_scans WHERE id=?", (request.capture_ids[0],)
+                ).fetchone()
+                if exists
+                else None
+            )
+            if row and json.loads(row[0]).get("inventory_updated"):
+                raise fail(
+                    409,
+                    "vision_already_imported",
+                    "Ce relevé est déjà enregistré. Effectuer un nouveau scan.",
+                )
         frames, cards, uncertain = {}, {}, 0
         directory = self.config.database.parent / "vision_proof"
         for identifier in request.capture_ids:
@@ -621,8 +660,32 @@ class SbcWorkspace:
             for stats, card in versions.items()
             if stats or len(versions) == 1
         ]
+
+        tracking = None
+        if any(frame.rows for frame in frames.values()):
+            from sbc_vision.perception.club_tracking import track_club
+
+            with closing(self.players.open_database(self.config.database)) as db:
+                catalogue = [
+                    json.loads(row["data"]) for row in db.execute("SELECT data FROM cards")
+                ]
+            try:
+                tracking = track_club(
+                    list(frames.values()),
+                    lambda frame: (
+                        directory / (hashlib.sha256(frame.capture_id.encode()).hexdigest() + ".png")
+                    ).read_bytes(),
+                    [action.model_dump() for action in request.actions],
+                    catalogue,
+                )
+                tracking["complete"] = tracking["complete"] and request.complete
+            except (OSError, ValueError) as error:
+                raise fail(
+                    422, "vision_tracking_failed", "Les preuves du suivi visuel sont incohérentes."
+                ) from error
         report = {
             "source": "vision",
+            "tracking": tracking,
             "captures": len(frames),
             "readings": len(readings),
             "uncertain": uncertain,
@@ -635,6 +698,7 @@ class SbcWorkspace:
         }
         indexed = self.vision_rows(frames, request.actions)
         with closing(self.players.open_database(self.config.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if indexed is not None:
                 from sbc_vision.perception.club_badges import identify_badges
 
@@ -651,6 +715,15 @@ class SbcWorkspace:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS vision_scans (id TEXT PRIMARY KEY,data TEXT NOT NULL)"
             )
+            existing = db.execute(
+                "SELECT data FROM vision_scans WHERE id=?", (request.capture_ids[0],)
+            ).fetchone()
+            if existing and json.loads(existing[0]).get("inventory_updated"):
+                raise fail(
+                    409,
+                    "vision_already_imported",
+                    "Ce relevé a déjà été confirmé pendant le suivi. Effectuer un nouveau scan.",
+                )
             db.execute(
                 "INSERT OR REPLACE INTO vision_scans VALUES (?,?)",
                 (request.capture_ids[0], json.dumps(report)),
@@ -704,6 +777,82 @@ class SbcWorkspace:
                 else:
                     pending.append(location)
         return readings, pending, coverage
+
+    def vision_row(self, scan_id: str, track_id: str) -> dict:
+        """Afficher les pixels d'une piste pour permettre sa vérification dans l'extension."""
+        if len(scan_id) > 128 or len(track_id) > 128:
+            raise fail(422, "invalid_vision_id", "Identifiant visuel invalide.")
+        with closing(self.players.open_database(self.config.database)) as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='vision_scans'").fetchone()
+            row = (
+                db.execute("SELECT data FROM vision_scans WHERE id=?", (scan_id,)).fetchone()
+                if exists
+                else None
+            )
+        document = json.loads(row[0]) if row else {}
+        track = next(
+            (t for t in (document.get("tracking") or {}).get("tracks", []) if t["id"] == track_id),
+            None,
+        )
+        if not track or not track["observations"]:
+            raise fail(404, "vision_track_missing", "Cette lecture visuelle est absente.")
+        sources = [v["capture_id"] for v in track.get("ocr_fields", {}).values()]
+        identifier = (
+            max(dict.fromkeys(sources), key=sources.count)
+            if sources
+            else track["observations"][0]["capture_id"]
+        )
+        observation = next(o for o in track["observations"] if o["capture_id"] == identifier)
+        directory = self.config.database.parent / "vision_proof"
+        key = hashlib.sha256(identifier.encode()).hexdigest()
+        try:
+            from PIL import Image
+
+            frame = VisionFrame.model_validate_json((directory / f"{key}.json").read_text())
+            data = (directory / f"{key}.png").read_bytes()
+            if (
+                frame.capture_id != identifier
+                or hashlib.sha256(data).hexdigest() != frame.image_sha256
+            ):
+                raise ValueError("Preuve modifiée.")
+            detected = next(r for r in frame.rows if r.element_id == observation["element_id"])
+            boxes = (
+                [detected.bbox]
+                + [r.bbox for r in frame.ocr.regions if r.element_id == detected.element_id]
+                if frame.ocr
+                else [detected.bbox]
+            )
+            bounds = (
+                max(0, min(b.x for b in boxes) - 4),
+                max(0, min(b.y for b in boxes) - 4),
+                min(frame.image.width, max(b.x + b.width for b in boxes) + 4),
+                min(frame.image.height, max(b.y + b.height for b in boxes) + 4),
+            )
+            output = BytesIO()
+            with Image.open(BytesIO(data)) as image:
+                image.crop(bounds).save(output, "PNG")
+        except (OSError, ValueError, StopIteration) as error:
+            raise fail(
+                422, "vision_proof_changed", "La capture de cette lecture est absente ou modifiée."
+            ) from error
+        return {
+            "capture_id": identifier,
+            "element_id": detected.element_id,
+            "image_data_url": "data:image/png;base64,"
+            + base64.b64encode(output.getvalue()).decode("ascii"),
+        }
+
+    def latest_vision(self) -> dict:
+        with closing(self.players.open_database(self.config.database)) as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='vision_scans'").fetchone()
+            row = (
+                db.execute("SELECT data FROM vision_scans ORDER BY rowid DESC LIMIT 1").fetchone()
+                if exists
+                else None
+            )
+        if not row:
+            raise fail(404, "vision_scan_missing", "Aucun relevé visuel n'est enregistré.")
+        return json.loads(row[0])
 
     def latest_scan(self) -> dict:
         revision = self.snapshot().revision
@@ -764,12 +913,12 @@ def solve_workspace(body: SolveRequest, service: Annotated[SbcWorkspace, Depends
 
 @router.post("/read")
 def read_sbc(body: SbcReadingRequest, service: Annotated[SbcWorkspace, Depends(get_workspace)]):
-    """Interpréter le texte courant du DOM, sans lui attribuer une confiance OCR."""
+    """Transformer les conditions déjà lues en contraintes, sans recevoir de capture."""
     from sbc_vision.sbc_engine.ocr import parse_requirements
 
     with closing(service.players.open_database(service.config.database)) as db:
         return {
-            "source": "dom",
+            "source": body.source,
             **parse_requirements(
                 body.requirements,
                 db,
@@ -801,6 +950,35 @@ def save_vision_scan(
     body: VisionScanRequest, service: Annotated[SbcWorkspace, Depends(get_workspace)]
 ):
     return database_call(service.record_vision, body)
+
+
+@router.get("/vision-scan/{scan_id}/rows/{track_id}")
+def vision_row_image(
+    scan_id: str, track_id: str, service: Annotated[SbcWorkspace, Depends(get_workspace)]
+):
+    return database_call(service.vision_row, scan_id, track_id)
+
+
+@router.get("/vision-scan/{scan_id}/review")
+def review_vision_inventory(
+    scan_id: str, service: Annotated[SbcWorkspace, Depends(get_workspace)], q: str = ""
+):
+    return database_call(vision_inventory.review, service, scan_id, q[:100])
+
+
+@router.post("/vision-scan/{scan_id}/confirm")
+def confirm_vision_inventory(
+    scan_id: str,
+    body: vision_inventory.VisionConfirmation,
+    service: Annotated[SbcWorkspace, Depends(get_workspace)],
+):
+    return database_call(vision_inventory.confirm, service, scan_id, body)
+
+
+@router.get("/vision-scan")
+def latest_vision_scan(service: Annotated[SbcWorkspace, Depends(get_workspace)]):
+    """Rouvrir le suivi visuel et ses lectures proposées, sans modifier le club."""
+    return database_call(service.latest_vision)
 
 
 @router.get("/club-scan")

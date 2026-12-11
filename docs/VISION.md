@@ -459,3 +459,146 @@ demande une nouvelle revue).
 Ni les captures, ni les corpus, ni les modèles ne sont versionnés dans Git : les sous-ensembles
 d'évaluation se retrouvent à l'identique depuis le corpus (graine 0), et chaque entraînement est
 tracé dans MLflow (commit, sources, données, paramètres, métriques, poids).
+
+## Lecture du club depuis les captures — 27 novembre 2026
+
+Le banc d’essai `scripts/evaluate_club_vision.py` capture les trois pages du club fictif
+avec défilement. Le DOM sert à annoter les cartes visibles pour le contrôle.
+L’inférence reçoit uniquement le PNG et le catalogue de versions. La première page
+sert au réglage, les deux suivantes au contrôle sur la même interface.
+
+Avec le simulateur lancé sur 4317 et les dépendances de l’extra `capture`,
+préparer les images et mesurer la lecture courante avec cette commande.
+
+```sh
+.venv/bin/python scripts/evaluate_club_vision.py --capture --report artifacts/vision-club/after.json
+```
+
+Pour réutiliser exactement ces images avec les modules précédents, lancer cette comparaison.
+
+```sh
+.venv/bin/python scripts/evaluate_club_vision.py --baseline-ref 972f22a --report artifacts/vision-club/before.json
+```
+
+Les options `--chrome`, `--pixel-ratio 2`, `--directory` et `--overlays` permettent
+de choisir Chrome for Testing, la résolution et les destinations. Le rapport conserve
+les empreintes des données, du modèle et du code, ainsi que la version de Tesseract.
+
+Sur les 19 captures à l’échelle 1 du 27 novembre, la version correcte est retrouvée
+pour 13 des 20 cartes annotées de la première page (1 auparavant), et pour 14 des
+23 cartes des pages de contrôle (6 auparavant). Les compteurs par capture distinguent
+les apparitions répétées dues au défilement et les exemplaires annotés.
+Les cadrages de nom et de poste ont été ajustés. Une ligne de statistiques incomplète
+déclenche une relecture même lorsque les quelques mots reconnus ont une forte confiance.
+
+Ces mesures portent sur le scénario fictif. Les miniatures spéciales, les postes
+peu lisibles et le suivi des exemplaires identiques nécessitent encore du travail.
+Le scan vision conserve ses images et ses lectures séparément de l’inventaire confirmé.
+
+### Suivi des exemplaires entre captures
+
+Le suivi de `perception/club_tracking.py` mesure les translations entre images
+avec des points SIFT. Une comparaison de bandes puis de contours départage les
+motifs répétés lorsque les points sont ambigus. Les centres des cartes sont
+reportés dans le repère de la page afin de réutiliser une piste après défilement.
+Un clic Next ouvre une nouvelle page. Les déplacements ambigus, les trous entre
+lignes et les changements de dimensions empêchent de déclarer le comptage complet.
+
+Les champs OCR d’une même piste sont regroupés avec leur confiance et leur capture
+d’origine. Des lectures contradictoires restent à vérifier. Le rapprochement au
+catalogue exige le nom exact normalisé et les six statistiques. Si la note est
+illisible, elle peut être proposée par le catalogue quand une seule version convient.
+Le rapport conserve alors `rating_source=catalogue` et ne crée aucune confiance OCR
+pour cette valeur. Les postes affichés dans ce bilan viennent aussi du catalogue.
+
+Sur le parcours Chrome du scénario fictif, 23 captures donnent 43 pistes sur trois
+pages, dont deux Dybala distincts. Les versions de 38 pistes sont proposées et cinq
+restent à relire. Les 38 propositions correspondent aux versions du scénario lors
+du contrôle. Ce résultat regroupe plusieurs observations par carte, contrairement
+à la mesure des lectures isolées ci-dessus.
+
+L’extension affiche le bilan, les doublons, les lectures à corriger et la provenance
+des notes. Le relevé est conservé dans SQLite et se recharge via
+`GET /api/v1/sbc/vision-scan` après fermeture du popup.
+Le scan reste en lecture de l’inventaire confirmé (`inventory_updated=false`).
+Les prêts et les joueurs de l’équipe active doivent être vérifiés avant import.
+
+Un contrôle complémentaire sur le même parcours de 19 captures retrouve 43 pistes
+dans les deux résolutions. À l’échelle 1, 37 versions sont proposées. Sur les captures
+Retina à l’échelle 2, conserver les pixels natifs pour l’OCR fait passer ce nombre de
+31 à 36, avec sept pistes restant à vérifier. Ces nombres concernent ce parcours de
+19 captures, distinct des 23 captures du test du popup. Les contradictions entre
+lectures restent signalées et bloquent une proposition unique.
+
+Le bouton « Voir la capture » affiche le recadrage d’une lecture à corriger.
+La route `GET /api/v1/sbc/vision-scan/{scan_id}/rows/{track_id}` retrouve une observation
+de la piste dans le relevé sauvegardé, vérifie l’empreinte de sa capture puis recadre
+la miniature et ses zones OCR. L’image sert au contrôle dans l’extension.
+Les notes proposées par le catalogue ne reçoivent aucune confiance OCR fabriquée.
+
+### Confirmation du relevé dans l’inventaire
+
+Le relevé visuel peut maintenant alimenter le solveur après relecture explicite.
+`GET /api/v1/sbc/vision-scan/{scan_id}/review` propose les versions déjà rapprochées
+et les versions ayant exactement les six statistiques lues. La recherche par nom
+ou identifiant permet de choisir une autre version. Une suggestion fondée sur les
+statistiques ne corrige jamais automatiquement une lecture incertaine.
+
+Dans le popup, chaque piste reçoit une version et un statut : disponible, à conserver,
+équipe active, prêt ou ligne ignorée. Le choix d’une autre version est enregistré
+comme correction manuelle. Les prêts et les lignes ignorées ne deviennent pas des
+exemplaires possédés. Les joueurs actifs sont protégés et les protections précédentes
+sont conservées. Les choix en cours survivent à la fermeture du popup dans la session
+Chrome ; la confirmation finale doit être cochée à nouveau.
+
+`POST /api/v1/sbc/vision-scan/{scan_id}/confirm` exige un parcours complet, un choix
+pour chaque piste, les captures originales intactes et la révision affichée de
+l’inventaire. L’écriture SQLite remplace le précédent comptage issu d’un scan DOM
+ou vision dans une transaction, puis conserve le reçu et les corrections sans
+modifier les mesures OCR originales. Les exemplaires ajoutés manuellement doivent
+être rapprochés avant ce remplacement. Réenvoyer la même confirmation n’ajoute
+aucune copie et ne rétablit pas d’anciennes protections.
+
+L’inventaire confirmé conserve sa source et son identifiant de relevé. Le solveur
+reçoit ses données structurées. Le contrôleur peut construire son plan de placement
+depuis ce relevé vision et vérifie encore les empreintes courantes des cartes.
+Une version possédée en plusieurs exemplaires reste bloquée pour le placement
+automatique tant que son exemplaire ne peut pas être distingué.
+
+Le test `scripts/smoke_vision_inventory.py` ouvre le véritable popup Chrome sur le
+simulateur. Il applique les annotations du scénario dans le formulaire pour simuler
+la relecture humaine ; ces annotations restent exclusivement dans le test. Sur le
+relevé de 23 captures, cinq corrections donnent 42 exemplaires, dont deux protégés,
+et un prêt exclu. Les deux copies de Dybala restent distinctes. Les propositions de
+1, 5 et 11 joueurs sont ensuite calculées, retrouvées après fermeture du popup,
+puis placées après validation, avec les conditions du simulateur satisfaites.
+Aucun échange n’est exécuté.
+
+```sh
+.venv/bin/python scripts/smoke_vision_inventory.py --chrome '<Chrome for Testing>' \
+    --output artifacts/vision-inventory
+```
+
+`--reuse-scan` permet de commencer par le dernier relevé visuel non confirmé.
+Ce scénario contrôle l’intégration sur un club fictif, pas les performances sur un
+compte EA réel ni la reconnaissance automatique des statuts de prêt ou d’équipe active.
+
+### Lecture et placement visuels du SBC
+
+Le popup envoie la capture du défi à `POST /api/v1/perception/sbc-analyze`. Les
+indicateurs de conditions délimitent les lignes à lire. La forme des cases
+et l’icône centrale distinguent les places disponibles des cadenas. L’OCR
+lit leurs postes et le titre. La requête de calcul transporte les conditions
+structurées et la révision de l’inventaire.
+
+Le placement commence après un clic distinct sur l’aperçu. Le contrôleur
+repère le champ de recherche et la commande d’ajout sur les captures.
+Il compare le nom et les six statistiques de la ligne au catalogue pour
+obtenir une version unique. Une recapture confirme l’état du panneau
+avant l’action. Après l’ajout, il vérifie que la case visée a changé et que
+le reste du terrain correspond toujours à la proposition en cours.
+
+Les zones visuelles sont étalonnées sur la disposition de bureau du
+simulateur en anglais. Les conditions ou commandes illisibles interrompent
+le parcours. Les autres dispositions d’écran et la Web App EA demandent
+des essais indépendants.

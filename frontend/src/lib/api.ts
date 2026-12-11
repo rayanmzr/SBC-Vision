@@ -38,6 +38,7 @@ export interface Perception {
 export interface Connection {
     version: string;
     modelLoaded: boolean;
+    simulator?: boolean;
     perception: boolean;
     ocr: boolean;
 }
@@ -218,6 +219,7 @@ async function readConnection(base: string, signal: AbortSignal): Promise<Connec
     return {
         version: h.version,
         modelLoaded: h.model_loaded,
+        simulator: c.simulator === true,
         perception: c.perception,
         ocr: c.ocr,
     };

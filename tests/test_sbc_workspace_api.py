@@ -745,3 +745,18 @@ def test_invalid_demo_configuration_cannot_change_protections(client, config):
             ]
             == 0
         )
+
+
+def test_active_rescan_preserves_user_protection(client, service):
+    body = dom_scan(service)
+    body.update(confirmed=True, protection_policy="active_squad")
+    for page in body["pages"]:
+        for card in page["cards"]:
+            card["active"] = False
+    assert client.post("/api/v1/sbc/club-scan", json=body).status_code == 200
+    with closing(open_database(service.config.database)) as db:
+        set_protected(db, "dom:900004:1", True)
+    body["expected_revision"] = service.snapshot().revision
+    response = client.post("/api/v1/sbc/club-scan", json=body)
+    assert response.status_code == 200, response.text
+    assert next(c for c in service.snapshot().items if c.card_id == 900004).protected

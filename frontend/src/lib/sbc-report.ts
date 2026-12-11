@@ -206,13 +206,16 @@ export function credits(value: number | null | undefined): string {
     return value == null ? 'Prix inconnu' : `${value.toLocaleString('fr-FR')} crédits`;
 }
 
-export function conditionLabel(condition: Condition): string {
+export function conditionLabel(
+    condition: Omit<Condition, 'value'> & { value: number | string },
+): string {
     if (condition.text) return condition.text;
     const labels: Record<string, string> = {
         players: 'Joueurs',
         rating: 'Note individuelle',
         rated: 'Joueurs avec une note cible',
         rare: 'Joueurs rares',
+        totw: 'Équipe de la semaine',
         nation: 'Nationalité',
         league: 'Championnat',
         club: 'Club',

@@ -187,12 +187,15 @@ def test_scan_proof_is_checked_and_never_replaces_owned_copies(service, fault):
     try:
         with TestClient(app) as client:
             result = client.post("/api/v1/sbc/vision-scan", json=body)
+            latest = client.get("/api/v1/sbc/vision-scan") if not fault else None
         assert result.status_code == (422 if fault else 200), result.text
         if not fault:
             report = result.json()
             assert report["source"] == "vision"
             assert report["readings"] == report["identified"] == 1  # Dédupliquer le chevauchement.
             assert report["inventory_updated"] is False
+            assert latest.status_code == 200
+            assert latest.json() == report
             with closing(open_database(service.config.database)) as db:
                 assert (
                     json.loads(db.execute("SELECT data FROM vision_scans").fetchone()[0]) == report
@@ -340,3 +343,78 @@ def test_club_navigation_does_not_confuse_sidebar_or_sbc_players_tab(
     assert frame.scene == expected
     assert set(frame.controls) == ({"club", "players"} if heading == "Club" else {"club"})
     assert reader.call_count == (2 if heading == "Club" else 1)
+
+
+def test_name_crop_excludes_trailing_round_icon_but_keeps_letters():
+    from sbc_vision.perception.club_vision import name_region
+
+    image = Image.new("RGB", (220, 32), "#172128")
+    draw = ImageDraw.Draw(image)
+    draw.text((5, 8), "ALEX", font=ImageFont.load_default(size=18), fill="white")
+    assert name_region(image, (0, 0, 220, 32))["width"] == 220
+    draw.ellipse((150, 3, 173, 26), outline="white", width=2)
+    assert name_region(image, (0, 0, 220, 32))["width"] == 150
+
+
+def test_retina_text_is_not_reduced_to_css_resolution(monkeypatch):
+    from sbc_vision.perception.club_vision import observe_club
+
+    reader = Mock(return_value=[])
+    monkeypatch.setattr("sbc_vision.perception.club_vision.ocr_words", reader)
+    observe_club(
+        Capture("retina", Image.new("RGB", (3024, 1722), "black")),
+        SimpleNamespace(name="synthetic"),
+        SimpleNamespace(language="eng"),
+        None,
+    )
+    assert reader.call_args_list[0].args[0].size == (3024, 1722)
+    assert reader.call_args_list[0].kwargs["scale"] == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_row_preview_uses_only_the_verified_capture(service, changed):
+    import base64
+
+    from sbc_vision.contracts.ocr import VisionRow
+
+    path = save_frame(service, "preview")
+    metadata = path.with_suffix(".json")
+    frame = VisionFrame.model_validate_json(metadata.read_text())
+    frame.rows = [
+        VisionRow(
+            element_id="row-1",
+            bbox={"x": 10, "y": 10, "width": 20, "height": 20},
+            detector="opencv-ocr",
+        )
+    ]
+    metadata.write_text(frame.model_dump_json())
+    stored = {
+        "tracking": {
+            "tracks": [
+                {
+                    "id": "vision-1",
+                    "ocr_fields": {},
+                    "observations": [{"capture_id": "preview", "element_id": "row-1"}],
+                }
+            ]
+        }
+    }
+    with closing(open_database(service.config.database)) as db, db:
+        db.execute("CREATE TABLE vision_scans(id TEXT PRIMARY KEY,data TEXT)")
+        db.execute("INSERT INTO vision_scans VALUES (?,?)", ("preview", json.dumps(stored)))
+    if changed:
+        path.write_bytes(b"tampered")
+    app.dependency_overrides[get_workspace] = lambda: service
+    try:
+        with TestClient(app) as client:
+            result = client.get("/api/v1/sbc/vision-scan/preview/rows/vision-1")
+        if changed:
+            assert result.status_code == 422
+        else:
+            assert result.status_code == 200
+            blob = base64.b64decode(result.json()["image_data_url"].split(",")[1])
+            with Image.open(BytesIO(blob)) as image:
+                assert image.size == (28, 28)
+                assert image.getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        app.dependency_overrides.clear()

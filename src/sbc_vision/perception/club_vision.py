@@ -37,11 +37,34 @@ def row_detector(predictions, miniature):
     )
 
 
+def name_region(image, bounds):
+    """Écarter le pictogramme rond accolé au nom à partir de ses pixels clairs."""
+    x, y, width, height = bounds
+    crop = np.asarray(image.crop((x, y, x + width, y + height)).convert("L"))
+    _, _, components, _ = cv2.connectedComponentsWithStats((crop > 200).astype("uint8"))
+    letters = [c for c in components[1:] if c[4] > 8 and c[3] >= height * 0.25]
+    if letters:
+        typical = np.median([c[3] for c in letters])
+        rightmost = max(c[0] + c[2] for c in letters)
+        icons = [
+            c
+            for c in letters
+            if c[0] > width * 0.15
+            and c[3] > max(typical * 1.35, height * 0.65)
+            and c[0] + c[2] >= rightmost - height * 0.15
+            and 0.8 < c[2] / c[3] < 1.2
+        ]
+        if icons:
+            width = min(c[0] for c in icons)
+    return box(x, y, width, height)
+
+
 def observe_club(capture, detector, reader, database):
     """Les lignes OCR ancrent les régions ; YOLO ou OpenCV corroborent les miniatures."""
     image = capture.image
     width, height = image.size
-    scale = min(1, 1512 / width)
+    # Conserver les caractères natifs d'une capture Retina plutôt que les réduire en CSS.
+    scale = min(1, 3024 / width)
     gray = ImageOps.grayscale(image)
     words = ocr_words(
         gray.resize((round(width * scale), round(height * scale))),
@@ -200,12 +223,16 @@ def observe_club(capture, detector, reader, database):
                 }
             )
             fields = {
-                "name": box(left, top - 0.45 * ch, cw * 3, ch * 0.28),
+                "name": name_region(
+                    image, (round(left), round(top - 0.45 * ch), round(cw * 3), round(ch * 0.28))
+                ),
                 "rating": box(
                     miniature["x"] + 0.03 * cw, miniature["y"] + 0.12 * ch, cw * 0.29, ch * 0.15
                 ),
-                "position": box(miniature["x"], miniature["y"] + 0.28 * ch, cw * 0.40, ch * 0.12),
-                "stats": box(left - 2, top - 3, span + 6, ch * 0.32),
+                "position": box(
+                    miniature["x"] + cw * 0.04, miniature["y"] + 0.25 * ch, cw * 0.28, ch * 0.12
+                ),
+                "stats": box(left - 3, top - 4, span + 9, ch * 0.39),
             }
             regions.extend(
                 {"element_id": identifier, "field": field, "bbox": value}

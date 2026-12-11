@@ -59,6 +59,8 @@ def metric(rule, cards, challenge):
         return challenge.score_progress + sum(c.item_score for c in cards)
     if name == "rare":
         return sum(c.is_rare for c in cards)
+    if name == "totw":
+        return sum(c.is_totw is True for c in cards)
     if name == "quality":
         return sum(c.card_level == rule.target for c in cards)
     if name == "rated":
@@ -79,6 +81,7 @@ def condition_checks(challenge, cards):
     for rule in challenge.conditions:
         missing = (
             (rule.metric == "item_score" and any(c.item_score is None for c in cards))
+            or (rule.metric == "totw" and any(c.is_totw is None for c in cards))
             or (
                 rule.metric in {"club", "clubs", "same_club", "chemistry"}
                 and any(c.club_id is None for c in cards)
@@ -130,6 +133,7 @@ def eligible(challenge, pool):
         and (challenge.max_card_value is None or c.value <= challenge.max_card_value)
         and quality_matches(challenge, c)
         and (not need_score or c.item_score is not None)
+        and (not any(r.metric == "totw" for r in rules) or c.is_totw is not None)
         and (not need_club or c.club_id is not None)
         and (not any(r.metric == "quality" for r in rules) or c.card_level is not None)
         and (not any(r.metric == "chemistry" for r in rules) or c.chemistry_kind == "standard")
@@ -278,7 +282,7 @@ def expression(rule, cards, used, model, challenge, ratings):
         return challenge.score_progress + sum(
             c.item_score * n for c, n in zip(cards, used, strict=True)
         )
-    if name in {"rare", "quality", "rated", "nation", "league", "club"}:
+    if name in {"rare", "totw", "quality", "rated", "nation", "league", "club"}:
         return sum(n for c, n in zip(cards, used, strict=True) if metric(rule, [c], challenge))
     if name == "team_rating":
         # 242 = 2 × 11² : calcul entier équivalent à la correction et à l'arrondi.

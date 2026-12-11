@@ -24,9 +24,24 @@ Les routes d'inventaire, de protections et de résolution sont maintenant raccor
 ce moteur. Leur activation est explicite : voir le [guide API SBC](docs/SBC_API.md),
 notamment le parcours de démonstration avec cartes fictives et véritable calcul CP-SAT.
 
+## Essayer un SBC avec le club fictif
+
+Le simulateur reprend les écrans de Rayan et fonctionne avec l’extension, l’API de vision et le solveur sur cette machine. Le dossier `simulations/` contient les références visuelles. L’application interactive se trouve dans `simulator/`.
+
+1. Installer les dépendances Python du projet avec les extras `vision,ocr,solver,data` et Tesseract 5 (langue anglaise). Depuis la [release des modèles](https://github.com/rayanmzr/SBC-Vision/releases/tag/modeles-v1), placer `yolo26s-easysbc-ft-s0.onnx` dans `models/releases/modeles-v1/`, ou passer son chemin au lanceur avec `--model`.
+2. Depuis la racine, démarrer `python3 simulator/serve.py` dans un terminal, puis `.venv/bin/python scripts/serve_simulator_api.py` dans un autre. Garder ces deux processus ouverts.
+3. Construire l’extension avec `cd frontend && pnpm install --frozen-lockfile && pnpm run build`. Dans `chrome://extensions`, activer le mode développeur et charger le dossier `frontend/dist` de cette copie.
+4. Ouvrir [le simulateur](http://127.0.0.1:4317/) dans Chrome. Depuis son onglet, cliquer sur l’icône SBC Vision et choisir **Environnement → Simulateur local**. Ouvrir **Club → Players**, choisir **Vision + OCR uniquement**, puis **Scanner mon club**. Vérifier les versions et les statuts avant d’enregistrer l’inventaire.
+5. Fermer le popup, ouvrir **SBC → Daily Login Upgrade** dans le simulateur, rouvrir le popup et cliquer sur **Calculer la composition**. Vérifier les cartes et les coûts dans le terrain A1, puis cliquer sur **Placer cette équipe**. Le contrôleur place alors la carte sur le terrain. L’échange de démonstration reste un geste manuel. Les défis **2x 80+ Upgrade** et **10x 82+ Upgrade** utilisent respectivement cinq et onze cases.
+
+Le [guide de soutenance](docs/SOUTENANCE.md#démontrer-le-parcours-visuel-dans-chrome)
+explique la relecture et le test complet depuis une base neuve. Le
+[guide du simulateur](simulator/README.md) décrit les filtres, le mode par score
+et la remise à zéro du club.
+
 ## Extension Chrome
 
-L'accueil contient deux actions : **Scanner mon club** et **Compléter ce SBC**.
+L'accueil contient deux actions : **Scanner mon club** et **Calculer la composition**.
 Le sélecteur propose **Vision + OCR uniquement** et **HTML rapide**. Le premier
 ouvre Club → Players en repérant les boutons dans les captures, puis lit les cartes visibles.
 Les images, lectures et actions restent dans un relevé distinct de l'inventaire confirmé.
@@ -37,18 +52,15 @@ Les autres cartes restent soumises au plafond de valeur, à leur identification 
 Le bilan affiche le total, l'équipe protégée et les types de cartes (prêts, TOTW, Héros,
 Icônes, autres raretés et qualités de base). La rareté des cartes spéciales est lue dans
 leur fiche « Player Bio ». L'action SBC lit les
-conditions courantes. Le moteur détermine le budget d'achat et la valeur maximale
-par carte pour la composition retenue. Il favorise une carte du club si son surcoût
-est inférieur à 600 crédits. Le contrôleur place les cartes du club disponibles et
-déprotégées dans une composition vide. Le popup indique le nombre de joueurs placés
-et garde la proposition si un achat ou une vérification manuelle est nécessaire.
-Les achats et la validation finale restent manuels.
+conditions et les cases disponibles sur une capture. Le terrain A1 affiche les
+joueurs, les coûts et les conditions vérifiées. **Placer cette équipe** déclenche
+ensuite une recherche visuelle dans le club. La soumission et les achats restent
+manuels. Le parcours de soutenance utilise le simulateur local.
 
-La date de la dernière analyse s'affiche au-dessus du bouton de scan. Les **Options de
-l'extension** de Chrome donnent accès aux réglages de connexion, au journal et au
-diagnostic. La vue **Équipe** des options permet de gérer les protections individuelles.
-Les protections sont locales et excluent les cartes concernées du calcul. Les prêts et
-les versions sans correspondance unique restent exclus.
+La date de la dernière analyse s'affiche dans le popup. Les **Options de
+l'extension** donnent accès aux réglages, au journal et au diagnostic. La vue
+**Équipe** permet de gérer les protections individuelles. Le budget et la valeur
+maximale par carte se règlent dans les options du popup.
 
 ## Démarrage local
 
@@ -96,7 +108,7 @@ une seule fois depuis la racine du dépôt.
 ```
 
 Recharger **SBC Vision** dans `chrome://extensions`. Avec `http://127.0.0.1:8000` dans les réglages,
-**Scanner mon club**, **Compléter ce SBC** et **Vérifier la connexion** démarrent le serveur si
+**Scanner mon club**, **Calculer la composition** et **Vérifier la connexion** démarrent le serveur si
 nécessaire. Le serveur reste ensuite disponible sur la boucle locale en arrière-plan.
 Consulter `data/processed/local-server.log` si le démarrage échoue. Réinstaller le lanceur
 après un déplacement du dépôt, car Chrome identifie l'extension par le chemin de `frontend/dist`.

@@ -1,5 +1,7 @@
+import { SIMULATOR_URL, requireActionPage, type ActionTarget } from './action-target';
 import { activeContext, type TabContext } from './tab-capture';
 import { loadWorkspace, type ApiProposal, type PlacementCard } from './sbc-api';
+import { fillVisionSbc, type VisionBoard } from './sbc-vision';
 
 type Command = {
     action: 'open' | 'club' | 'clear-position' | 'search' | 'next' | 'place';
@@ -9,14 +11,17 @@ type Command = {
 export type PreparedSbc = ApiProposal & {
     context: TabContext;
     board: { title: string; requirements: string; positions: string[]; slot_indices: number[] };
+    vision?: VisionBoard;
 };
 
 // Fonction autonome injectée dans EA. La liste des actions ne contient aucun échange.
-export function placementInTab(command?: Command) {
+export function placementInTab(command?: Command | null, simulatorUrl?: string) {
     if (
-        location.protocol !== 'https:' ||
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/')
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : location.protocol !== 'https:' ||
+              !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
     )
         throw new Error('Ouvrir la Web App EA.');
     const text = (root: ParentNode, selector: string) =>
@@ -194,12 +199,13 @@ export async function fillSbc(
     proposal: PreparedSbc,
     signal: AbortSignal,
     progress: (s: string) => void,
+    target: ActionTarget = 'ea',
 ) {
     signal.throwIfAborted();
     const { report, placement } = proposal;
     if (
-        proposal.mode !== 'local' ||
-        report.data_kind !== 'local' ||
+        proposal.mode !== (target === 'simulator' ? 'demo' : 'local') ||
+        report.data_kind !== (target === 'simulator' ? 'synthetic' : 'local') ||
         !report.verification?.valid ||
         !['optimal', 'feasible'].includes(report.solution.status)
     )
@@ -227,7 +233,10 @@ export async function fillSbc(
         )
     )
         throw new Error('Le plan ne correspond pas aux exemplaires calculés.');
+    if (proposal.vision)
+        return fillVisionSbc(base, proposal, placement.cards, signal, progress, target);
     const initial = await activeContext(signal);
+    requireActionPage(initial.viewport.href, target);
     const deadline = Date.now() + 120000;
     let steps = 0;
     if (
@@ -250,7 +259,12 @@ export async function fillSbc(
         const results = await chrome.scripting.executeScript({
             target: { tabId: initial.tabId, documentIds: [initial.documentId] },
             func: placementInTab,
-            args: command ? [command] : [],
+            args:
+                target === 'simulator'
+                    ? [command ?? null, SIMULATOR_URL]
+                    : command
+                      ? [command]
+                      : [],
         });
         signal.throwIfAborted();
         const response = results.find((r) => r.frameId === 0);
@@ -315,7 +329,7 @@ export async function fillSbc(
     try {
         for (const card of [...placement.cards].sort((a, b) => a.slot - b.slot)) {
             const fresh = await loadWorkspace(base, signal);
-            if (fresh.revision !== proposal.revision || fresh.mode !== 'local')
+            if (fresh.revision !== proposal.revision || fresh.mode !== proposal.mode)
                 throw new Error('Inventaire modifié ; recalculer.');
             progress(`Placement ${filled.size + 1}/${assignments.length} : ${card.reading.name}…`);
             if (state.selected !== card.slot || state.stage === 'squad') await step('open', card);

@@ -7,6 +7,7 @@ import { requestJson } from './lib/api';
 import { loadWorkspace } from './lib/sbc-api';
 import { DEFAULT_API_URL } from './lib/platform';
 import type { SolverReport } from './lib/sbc-report';
+import type { ActionTarget } from './lib/action-target';
 import { scanClub, type ClubScan } from './lib/club-scan';
 
 export type CaptureSelection = {
@@ -29,6 +30,7 @@ type Props = {
     onSettings: () => void;
     onClear: () => void;
     apiUrl?: string;
+    target?: ActionTarget;
     onChallenge?: (challenge: SolverReport['challenge']) => void;
     onScanRunning?: (running: boolean) => void;
 };
@@ -56,6 +58,7 @@ export default function PerceptionWorkspace({
     onSettings,
     onClear,
     apiUrl = DEFAULT_API_URL,
+    target = 'ea',
     onChallenge,
     onScanRunning,
 }: Props) {
@@ -131,6 +134,7 @@ export default function PerceptionWorkspace({
             )}
             {isExtension() && (
                 <ClubScanPanel
+                    target={target}
                     key={apiUrl}
                     apiUrl={apiUrl}
                     connected={connected}
@@ -548,6 +552,7 @@ export default function PerceptionWorkspace({
 }
 
 function ClubScanPanel({
+    target,
     apiUrl,
     connected,
     disabled,
@@ -557,6 +562,7 @@ function ClubScanPanel({
     connected: boolean;
     disabled: boolean;
     onRunning?: (running: boolean) => void;
+    target: ActionTarget;
 }) {
     type Report = {
         source: 'dom';
@@ -601,13 +607,18 @@ function ClubScanPanel({
                 setReport(null);
                 setScan(null);
                 const workspace = await loadWorkspace(apiUrl, controller.signal);
-                if (workspace.mode !== 'local')
-                    throw new Error(
-                        'Configurer une base locale réelle, hors démo, avant le scan EA.',
-                    );
+                if (workspace.mode !== (target === 'simulator' ? 'demo' : 'local'))
+                    throw new Error('L’inventaire ne correspond pas à l’environnement choisi.');
                 expected = workspace.revision;
                 setRevision(expected);
-                observation = await scanClub(apiUrl, controller.signal, setMessage, limit, setScan);
+                observation = await scanClub(
+                    apiUrl,
+                    controller.signal,
+                    setMessage,
+                    limit,
+                    setScan,
+                    target,
+                );
                 setScan(observation);
             }
             const value = (await requestJson(
@@ -716,12 +727,13 @@ function ClubScanPanel({
             {report && (
                 <>
                     <p>
-                        {report.pages} pages · {report.observed} cartes HTML · {report.ocr_readable}{' '}
-                        lectures OCR exploitables ({report.ocr_matched} noms/notes concordent avec
-                        le HTML visible) · {report.loans} prêts.
+                        {report.pages} pages · {report.observed} observations HTML ·{' '}
+                        {report.ocr_readable} lectures OCR exploitables ({report.ocr_matched}{' '}
+                        noms/notes concordent avec le HTML visible) · {report.loans} prêts.
                     </p>
                     <p>
-                        {report.identified} versions uniques utilisables ; {report.pending}{' '}
+                        {report.identified} exemplaires{' '}
+                        {report.inventory_updated ? 'enregistrés' : 'identifiés'} · {report.pending}{' '}
                         observations en attente ou en prêt.{' '}
                         {report.complete
                             ? 'Dernière page atteinte.'

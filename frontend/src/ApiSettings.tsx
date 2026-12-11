@@ -4,6 +4,7 @@ import { StadiumIcon } from './design-a1/StadiumKit';
 type Props = {
     apiUrl: string;
     apiKey: string;
+    simulator?: boolean;
     connection: Connection | null;
     busy: boolean;
     checking: boolean;
@@ -16,6 +17,7 @@ type Props = {
 export default function ApiSettings({
     apiUrl,
     apiKey,
+    simulator = false,
     connection,
     busy,
     checking,
@@ -71,7 +73,7 @@ export default function ApiSettings({
                             type="url"
                             spellCheck={false}
                             value={apiUrl}
-                            disabled={busy}
+                            disabled={busy || simulator}
                             onChange={(event) => onUrlChange(event.target.value)}
                             aria-describedby="api-url-hint"
                         />
@@ -93,7 +95,7 @@ export default function ApiSettings({
                             autoComplete="off"
                             spellCheck={false}
                             value={apiKey}
-                            disabled={busy}
+                            disabled={busy || simulator}
                             onChange={(event) => onKeyChange(event.target.value)}
                             aria-describedby="api-key-hint"
                         />

@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clubPageInTab, clubNavigationInTab, clubBioInTab, scanClub, sbcInTab } from './club-scan';
+import {
+    clubFiltersInTab,
+    clubPageInTab,
+    clubNavigationInTab,
+    clubBioInTab,
+    scanClub,
+    sbcInTab,
+} from './club-scan';
 import { activeContext, captureActiveTab } from './tab-capture';
 import { analyzeImage } from './api';
 
@@ -149,6 +156,11 @@ function controller() {
         viewport: { href: 'https://www.ea.com/ea-sports-fc/ultimate-team/web-app/' },
     } as Awaited<ReturnType<typeof activeContext>>);
     vi.mocked(captureActiveTab).mockResolvedValue({
+        context: {
+            tabId: 1,
+            documentId: 'document-ea',
+            viewport: { href: 'https://www.ea.com/ea-sports-fc/ultimate-team/web-app/' },
+        },
         file: new File(['synthetic'], 'synthetic.png', { type: 'image/png' }),
         url: 'blob:synthetic',
         width: 200,
@@ -158,7 +170,20 @@ function controller() {
         ReturnType<typeof analyzeImage>
     >);
     URL.revokeObjectURL = vi.fn();
+    let filterStage = 'players';
     const execute = vi.fn(async (options: { args: string[]; func: unknown }) => {
+        if (options.func === clubFiltersInTab) {
+            if (options.args[0])
+                filterStage =
+                    JSON.parse(options.args[0]).action === 'search' ? 'players' : 'filters';
+            return [
+                {
+                    frameId: 0,
+                    documentId: 'document-ea',
+                    result: { stage: filterStage, signature: filterStage },
+                },
+            ];
+        }
         if (options.func === clubBioInTab)
             return [
                 {
@@ -190,7 +215,9 @@ it('parcourt deux pages, conserve les lignes DOM sans les compter comme OCR et s
     expect(result.pages).toHaveLength(2);
     expect(result.pages[0].cards[0].reading).not.toHaveProperty('confidence');
     expect(result.pages[0].ocr).toBeNull();
-    expect(execute.mock.calls.filter(([o]) => o.args.length)).toHaveLength(1);
+    expect(
+        execute.mock.calls.filter(([o]) => o.func !== clubFiltersInTab && o.args.length),
+    ).toHaveLength(1);
 });
 
 it('rejoint le club depuis un SBC puis revient à sa première page sans sélectionner de carte', () => {
@@ -227,7 +254,11 @@ it('une limite de pages renvoie un scan partiel et ne clique pas Suivant', async
     const result = await scanClub('http://localhost', new AbortController().signal, vi.fn(), 1);
     expect(result.complete).toBe(false);
     expect(result.pages).toHaveLength(1);
-    expect(execute.mock.calls.every(([o]) => o.args.length === 0)).toBe(true);
+    expect(
+        execute.mock.calls
+            .filter(([o]) => o.func !== clubFiltersInTab)
+            .every(([o]) => o.args.length === 0),
+    ).toBe(true);
 });
 
 it('poursuit le relevé HTML si Chrome refuse la capture, sans inventer de résultat OCR', async () => {
@@ -241,4 +272,13 @@ it('poursuit le relevé HTML si Chrome refuse la capture, sans inventer de résu
     ).toBe(true);
     expect(captureActiveTab).toHaveBeenCalledTimes(1);
     expect(analyzeImage).not.toHaveBeenCalled();
+});
+
+it('réinitialise les filtres avant la pagination complète du club', async () => {
+    const execute = controller();
+    await scanClub('http://localhost', new AbortController().signal, vi.fn(), 1);
+    const actions = execute.mock.calls
+        .filter(([o]) => o.func === clubFiltersInTab && o.args[0])
+        .map(([o]) => JSON.parse(o.args[0]).action);
+    expect(actions).toEqual(['open', 'reset', 'search']);
 });

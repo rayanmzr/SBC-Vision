@@ -2,6 +2,67 @@
 
 Exécuter depuis la racine du dépôt après la [configuration locale](../README.md). Les démos utilisent Tesseract avec la langue `eng`. Les fichiers produits vont dans `data/processed/` et restent locaux.
 
+## Démontrer le parcours visuel dans Chrome
+
+Préparer Python 3.11, Tesseract avec la langue `eng`, Node.js 24 et pnpm 11.25.0.
+Placer le modèle ONNX `yolo26s-easysbc-ft-s0.onnx` de la
+[release de Saber](https://github.com/rayanmzr/SBC-Vision/releases/tag/modeles-v1)
+dans `models/releases/modeles-v1/`. Le lanceur vérifie son empreinte.
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -c requirements.lock -e '.[vision,ocr,data,solver,capture,dev]'
+(cd frontend && pnpm install --frozen-lockfile && pnpm build)
+```
+
+Lancer les deux services dans des terminaux séparés. Utiliser un nouveau dossier
+`--directory` pour chaque validation qui doit repartir d’un inventaire vide.
+
+```sh
+.venv/bin/python simulator/serve.py
+```
+
+```sh
+.venv/bin/python scripts/serve_simulator_api.py --directory data/processed/soutenance-neuve
+```
+
+Charger `frontend/dist` comme extension non empaquetée dans `chrome://extensions`.
+Ouvrir le [simulateur](http://127.0.0.1:4317/) dans Chrome avec la disposition de
+bureau en anglais. Le test utilise une fenêtre de 1 512 × 861 pixels.
+
+1. Ouvrir **Club → Players**. Dans le popup, choisir **Simulateur local** et
+   **Vision + OCR uniquement**, puis **Scanner mon club**.
+2. Comparer les lignes incertaines avec leurs recadrages. Marquer le prêt et
+   les deux joueurs de l’équipe active, puis **Enregistrer l’inventaire confirmé**.
+3. Ouvrir un SBC vide. **Calculer la composition** affiche le terrain A1, les
+   joueurs, le coût et les règles lues. Après relecture, **Placer cette équipe**
+   remplit le terrain. La validation finale reste manuelle.
+
+Pour rejouer les vérifications sur une base neuve, installer Chromium de
+Playwright ou fournir le chemin de Chrome for Testing avec `--chrome`.
+
+```sh
+.venv/bin/python -m playwright install chromium
+.venv/bin/python scripts/smoke_vision_inventory.py --output artifacts/soutenance-validation
+```
+
+Le test ouvre le vrai popup dans un profil temporaire. Les annotations fictives
+servent uniquement à simuler les choix humains dans le formulaire et à contrôler
+les versions effectivement placées. Le rapport vérifie les 43 observations,
+les 42 exemplaires enregistrés, les trois SBC, la reprise après fermeture et
+l’arrêt sans clic si le défi a changé. Les captures de l’aperçu et du résultat
+se trouvent dans le dossier de sortie.
+
+Pour présenter la chaîne, montrer une capture, son recadrage et la proposition
+A1. Le détecteur de Saber repère les zones. L’OCR et le catalogue de Rayan
+identifient les cartes, puis CP-SAT résout les règles à partir du JSON et de
+l’inventaire confirmé. L’extension de Samy relie les étapes, affiche le résultat
+et vérifie les actions de placement par recapture.
+
+La démonstration valide le simulateur. Sur un compte EA autorisé, il reste à
+vérifier la couverture du club, la lecture des prêts, les conditions et les
+cases du SBC, puis la recherche et le placement sur une composition vide.
+
 ## Montrer le JSON de perception
 
 Dans **Options de l'extension → Analyser**, envoyer la

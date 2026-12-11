@@ -1,3 +1,4 @@
+import { SIMULATOR_URL, requireActionPage, type ActionTarget } from './action-target';
 import { analyzeImage, type Perception } from './api';
 import { activeContext, captureActiveTab, type TabCapture } from './tab-capture';
 import { requestJson } from './api';
@@ -41,10 +42,12 @@ export type ClubScan = {
 };
 
 // Rejoindre le club depuis n'importe quel écran EA, sans toucher à la composition.
-export function clubNavigationInTab(expected?: string) {
+export function clubNavigationInTab(expected?: string | null, simulatorUrl?: string) {
     if (
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/')
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
     )
         return { ready: false, signature: '', error: 'Ouvrir la Web App EA en anglais.' };
     const title = document.querySelector('h1.title')?.textContent?.trim();
@@ -63,7 +66,6 @@ export function clubNavigationInTab(expected?: string) {
     const rows = Array.from(document.querySelectorAll('ul.paginated > li.listFUTItem'));
     const ready =
         inClub &&
-        rows.length > 0 &&
         !visible(previous) &&
         rows.every(
             (row) =>
@@ -89,7 +91,7 @@ export function clubNavigationInTab(expected?: string) {
         ready,
         document.querySelector('ul.paginated')?.textContent ?? '',
     ]);
-    if (expected !== undefined) {
+    if (expected != null) {
         if (expected !== signature || !visible(button))
             return { ready: false, signature, error: 'Le club a changé ; relancer le scan.' };
         const box = button!.getBoundingClientRect();
@@ -107,11 +109,56 @@ export function clubNavigationInTab(expected?: string) {
     return { ready, signature, canAdvance: visible(button), error: '' };
 }
 
-// Cette fonction est injectée seule dans la page : uniquement DOM, aucun état interne EA.
-export function clubPageInTab(advanceFrom?: string): Page {
+// Réinitialiser la recherche avant le comptage pour parcourir tout le club.
+export function clubFiltersInTab(command?: string | null, simulatorUrl?: string) {
     if (
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/') ||
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
+    )
+        throw new Error('Ouvrir le club dans la Web App EA.');
+    const filters = document.querySelector('.ut-club-search-filters-view:not(.sbc)');
+    const stage = filters
+        ? 'filters'
+        : document.querySelector('h1.title')?.textContent?.trim() === 'My Club Players'
+          ? 'players'
+          : 'other';
+    const buttons = Array.from((filters ?? document).querySelectorAll('button'));
+    const visible = (b: HTMLButtonElement) =>
+        !b.disabled &&
+        !b.classList.contains('disabled') &&
+        b.getAttribute('aria-disabled') !== 'true' &&
+        b.getBoundingClientRect().width > 0 &&
+        getComputedStyle(b).visibility !== 'hidden';
+    const signature = JSON.stringify([
+        stage,
+        filters?.textContent,
+        Array.from(filters?.querySelectorAll('input') ?? []).map((i) => i.value),
+    ]);
+    if (command) {
+        const action = JSON.parse(command) as { action: string; signature: string };
+        if (action.signature !== signature) throw new Error('La recherche a changé.');
+        const label = action.action === 'reset' ? 'Reset' : 'Search';
+        if (
+            !['open', 'reset', 'search'].includes(action.action) ||
+            (action.action === 'open' ? stage !== 'players' : stage !== 'filters')
+        )
+            throw new Error('Recherche du club indisponible.');
+        const button = buttons.find((b) => visible(b) && b.textContent?.trim() === label);
+        if (!button) throw new Error('Réinitialise les filtres du club avant le scan.');
+        button.click();
+    }
+    return { stage, signature };
+}
+
+// Cette fonction est injectée seule dans la page : uniquement DOM, aucun état interne EA.
+export function clubPageInTab(advanceFrom?: string | null, simulatorUrl?: string): Page {
+    if (
+        (simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')) ||
         document.querySelector('h1.title')?.textContent !== 'My Club Players'
     )
         throw new Error('Ouvrir « Club → Players » dans la Web App EA en anglais.');
@@ -191,7 +238,7 @@ export function clubPageInTab(advanceFrom?: string): Page {
         has_previous: available('button.pagination.prev'),
         has_next: available('button.pagination.next'),
     };
-    if (advanceFrom !== undefined) {
+    if (advanceFrom != null) {
         if (advanceFrom !== page.signature || !page.has_next)
             throw new Error('La page du club a changé ; arrêt du parcours.');
         // Seul « Suivant » est autorisé ici ; aucun placement, achat ou bouton SBC.
@@ -211,10 +258,12 @@ export function clubPageInTab(advanceFrom?: string): Page {
 }
 
 // Lire la rareté dans la fiche affichée : sélection, fiche, retour, aucun transfert.
-export function clubBioInTab(command?: string) {
+export function clubBioInTab(command?: string | null, simulatorUrl?: string) {
     if (
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/')
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
     )
         throw new Error('Ouvrir le club EA.');
     const rows = Array.from(document.querySelectorAll<HTMLElement>('ul.paginated>li.listFUTItem'));
@@ -265,12 +314,17 @@ export async function scanClub(
     progress: (message: string) => void,
     maxPages = 100,
     onPage?: (scan: ClubScan) => void,
+    target: ActionTarget = 'ea',
 ): Promise<ClubScan> {
     signal.throwIfAborted();
     if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 500)
         throw new Error('Limiter le parcours entre 1 et 500 pages.');
     const initial = await activeContext(signal);
-    async function execute<T>(func: (...args: string[]) => T, args: string[] = []) {
+    requireActionPage(initial.viewport.href, target);
+    async function execute<T>(
+        func: (command?: string | null, simulatorUrl?: string) => T,
+        args: [] | [string] = [],
+    ) {
         const context = await activeContext(signal);
         if (
             context.tabId !== initial.tabId ||
@@ -281,7 +335,7 @@ export async function scanClub(
         const results = await chrome.scripting.executeScript({
             target: { tabId: initial.tabId, documentIds: [initial.documentId] },
             func,
-            args,
+            args: target === 'simulator' ? [args[0] ?? null, SIMULATOR_URL] : args,
         });
         signal.throwIfAborted();
         const result = results.find((r) => r.frameId === 0);
@@ -306,6 +360,20 @@ export async function scanClub(
             if (navigation.error) throw new Error(navigation.error);
         } while (navigation.signature === signature && Date.now() < deadline);
     }
+    progress('Réinitialisation des filtres pour scanner tout le club…');
+    let filters = await execute(clubFiltersInTab);
+    for (const action of ['open', 'reset', 'search']) {
+        await execute(clubFiltersInTab, [JSON.stringify({ action, signature: filters.signature })]);
+        const until = Date.now() + 8000;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            signal.throwIfAborted();
+            filters = await execute(clubFiltersInTab);
+            if (filters.stage === (action === 'search' ? 'players' : 'filters')) break;
+        } while (Date.now() < until);
+        if (filters.stage !== (action === 'search' ? 'players' : 'filters'))
+            throw new Error('La recherche du club ne se charge pas.');
+    }
     const read = (advanceFrom?: string) =>
         execute(clubPageInTab, advanceFrom === undefined ? [] : [advanceFrom]);
     let page = await read();
@@ -329,6 +397,12 @@ export async function scanClub(
                 captureFailure = error instanceof Error ? error.message : 'Capture indisponible.';
                 throw error;
             }
+            if (
+                capture.context.tabId !== initial.tabId ||
+                capture.context.documentId !== initial.documentId ||
+                capture.context.viewport.href !== initial.viewport.href
+            )
+                throw new Error('L’onglet a changé avant la capture du club.');
             const response = await analyzeImage(base, capture.file, capture, signal);
             ocr = response.ocr ?? null;
             if (!ocr) ocrError = 'Aucune région de carte lue par l’OCR.';
@@ -414,10 +488,12 @@ export async function scanClub(
 }
 
 // Le SBC courant est lu dans le DOM ; cette lecture n'est pas comptée comme un résultat OCR.
-export function sbcInTab() {
+export function sbcInTab(simulatorUrl?: string) {
     if (
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/')
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
     )
         return { error: 'Ouvrir un SBC dans la Web App EA.' };
     const checklist = Array.from(document.querySelectorAll('.sbc-requirements-checklist')).find(
@@ -462,12 +538,15 @@ export async function prepareSbc(
     workspace: Workspace,
     signal: AbortSignal,
     progress: (message: string) => void,
+    target: ActionTarget = 'ea',
 ): Promise<PreparedSbc> {
     progress('Lecture des conditions du SBC…');
     const context = await activeContext(signal);
+    requireActionPage(context.viewport.href, target);
     const results = await chrome.scripting.executeScript({
         target: { tabId: context.tabId, documentIds: [context.documentId] },
         func: sbcInTab,
+        args: target === 'simulator' ? [SIMULATOR_URL] : [],
     });
     const observed = results.find((r) => r.frameId === 0)?.result;
     if (!observed) throw new Error('Aucune condition lisible sur cet écran.');

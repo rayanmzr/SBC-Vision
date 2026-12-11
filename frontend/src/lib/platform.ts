@@ -1,6 +1,18 @@
 export const DEFAULT_API_URL = 'http://127.0.0.1:8000';
 const STORAGE_KEY = 'apiUrl';
 
+export async function loadSimulationSetting() {
+    const value = isExtension()
+        ? (await chrome.storage.local.get('simulatorEnabled')).simulatorEnabled
+        : localStorage.getItem('simulatorEnabled') === 'true';
+    return value === true;
+}
+
+export async function saveSimulationSetting(value: boolean) {
+    if (isExtension()) await chrome.storage.local.set({ simulatorEnabled: value });
+    else localStorage.setItem('simulatorEnabled', String(value));
+}
+
 export function isExtension(): boolean {
     return typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
 }

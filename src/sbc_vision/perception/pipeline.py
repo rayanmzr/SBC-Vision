@@ -68,6 +68,20 @@ class DetectorPipeline:
             self._club, Capture(capture.capture_id, capture.image.copy())
         )
 
+    async def analyze_sbc(self, capture: Capture):
+        return await run_in_threadpool(self._sbc, Capture(capture.capture_id, capture.image.copy()))
+
+    def _sbc(self, capture):
+        from .sbc_vision import observe_sbc
+
+        with capture.image:
+            if not self.reader or not self.slot.acquire(blocking=False):
+                raise PipelineBusyError
+            try:
+                return observe_sbc(capture, self.reader.language, self.database)
+            finally:
+                self.slot.release()
+
     def _club(self, capture):
         from .club_vision import observe_club
 

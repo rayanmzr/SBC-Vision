@@ -438,6 +438,7 @@
             "rating",
             "rated",
             "rare",
+            "totw",
             "nation",
             "league",
             "club",
@@ -778,6 +779,7 @@
           "title": "Max Quantity",
           "type": "integer"
         },
+        "is_totw": { "type": ["boolean", "null"] },
         "is_rare": {
           "title": "Is Rare",
           "type": "boolean"

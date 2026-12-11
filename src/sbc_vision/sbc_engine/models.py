@@ -79,6 +79,7 @@ class Condition(StrictModel):
         "rating",
         "rated",
         "rare",
+        "totw",
         "nation",
         "league",
         "club",
@@ -178,6 +179,7 @@ class Candidate(StrictModel):
     chemistry_kind: Literal["standard", "unsupported"] = "unsupported"
     max_quantity: int = Field(default=1, ge=1, le=100)
     is_rare: bool
+    is_totw: bool | None = None
     owned: bool
     protected: bool = False
     # Valeur sacrifiée si possédée, prix d'achat sinon. Un inconnu reste None.

@@ -9,6 +9,12 @@ import PerceptionWorkspace, {
     type PerceptionResult as Result,
 } from './PerceptionWorkspace';
 import { StadiumBrand } from './design-a1/StadiumKit';
+import {
+    requireActionApi,
+    requireActionPage,
+    SIMULATOR_API,
+    type ActionTarget,
+} from './lib/action-target';
 import { clearSessionApiKey, setSessionApiKey } from './lib/api-key';
 import { readActivity, type LogEntry } from './lib/activity-log';
 import ControllerWorkspace from './ControllerWorkspace';
@@ -53,13 +59,14 @@ function describeError(error: unknown, context: string): Notice {
     };
 }
 
-export default function App() {
+export default function App({ target = 'ea' }: { target?: ActionTarget }) {
+    const simulation = target === 'simulator';
     const [workspace, setWorkspace] = useState<'perception' | 'sbc' | 'settings' | 'controller'>(
         () => (location.hash === '#connection-title' ? 'settings' : 'perception'),
     );
     const [controllerRunning, setControllerRunning] = useState(false);
     const [ocrChallenge, setOcrChallenge] = useState<SolverReport['challenge'] | null>(null);
-    const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
+    const [apiUrl, setApiUrl] = useState(simulation ? SIMULATOR_API : DEFAULT_API_URL);
     const [apiKey, setApiKey] = useState('');
     const [apiSession, setApiSession] = useState(0);
     const [settingsReady, setSettingsReady] = useState(false);
@@ -80,7 +87,7 @@ export default function App() {
 
     useEffect(() => {
         let mounted = true;
-        loadApiUrl()
+        (simulation ? Promise.resolve(SIMULATOR_API) : loadApiUrl())
             .then((value) => {
                 if (mounted) setApiUrl(value);
             })
@@ -100,7 +107,7 @@ export default function App() {
             active.current = null;
             clearSessionApiKey();
         };
-    }, []);
+    }, [simulation]);
 
     useEffect(
         () => () => {
@@ -151,8 +158,9 @@ export default function App() {
         try {
             await authorizeApi(normalized);
             if (active.current !== controller) return false;
-            await saveApiUrl(normalized);
+            if (!simulation) await saveApiUrl(normalized);
             const value = await checkConnection(normalized, controller.signal);
+            requireActionApi(normalized, target, value.simulator === true);
             if (active.current === controller) {
                 setApiUrl(normalized);
                 setConnection(value);
@@ -207,6 +215,14 @@ export default function App() {
         setSelection(null);
         try {
             const tab = await captureActiveTab(controller.signal);
+            if (simulation) {
+                try {
+                    requireActionPage(tab.context.viewport.href, target);
+                } catch (error) {
+                    URL.revokeObjectURL(tab.url);
+                    throw error;
+                }
+            }
             if (active.current === controller) setSelection({ ...tab, tab });
             else URL.revokeObjectURL(tab.url);
         } catch (error) {
@@ -363,6 +379,7 @@ export default function App() {
                     <ApiSettings
                         apiUrl={apiUrl}
                         apiKey={apiKey}
+                        simulator={simulation}
                         connection={connection}
                         busy={!!busy || !settingsReady || controllerRunning}
                         checking={busy === 'connection'}
@@ -397,6 +414,7 @@ export default function App() {
                         onAnalyze={analyze}
                         apiUrl={apiUrl}
                         onScanRunning={setControllerRunning}
+                        target={target}
                         onChallenge={(challenge) => {
                             setOcrChallenge(challenge);
                             navigate('sbc');

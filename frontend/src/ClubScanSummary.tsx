@@ -11,6 +11,8 @@ export type HtmlScanReport = {
     active_squad?: number;
     categories?: Record<string, number>;
     expected_revision: string;
+    protection_policy?: 'preserve' | 'active_squad';
+    ocr_readable?: number;
     cards?: Array<{
         reading: { element_id: string; name: string; rating: number; position?: string | null };
         candidate_ids: number[];

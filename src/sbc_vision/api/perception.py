@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from sbc_vision.contracts.ocr import VisionFrame
 from sbc_vision.contracts.perception import PerceptionResponse
+from sbc_vision.contracts.sbc_vision import SbcVisionFrame
 from sbc_vision.perception.pipeline import (
     Capture,
     PerceptionPipeline,
@@ -129,6 +130,24 @@ async def analyze_club_capture(
         analyze = pipeline.analyze_club
 
     return await _run_capture(request, limits, ClubPipeline(), capture_id, VisionFrame)
+
+
+@router.post("/sbc-analyze", response_model=SbcVisionFrame)
+async def analyze_sbc_capture(
+    request: Request,
+    limits: Annotated[AnalysisLimits, Depends(get_analysis_limits)],
+    pipeline: Annotated[PerceptionPipeline | None, Depends(get_perception_pipeline)],
+    capture_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+) -> SbcVisionFrame:
+    from sbc_vision.perception.pipeline import DetectorPipeline
+
+    if not isinstance(pipeline, DetectorPipeline) or pipeline.reader is None:
+        raise reject(503, "vision_unavailable", "Activer la perception et l’OCR pour lire le SBC.")
+
+    class SbcPipeline:
+        analyze = pipeline.analyze_sbc
+
+    return await _run_capture(request, limits, SbcPipeline(), capture_id, SbcVisionFrame)
 
 
 async def _run_capture(request, limits, pipeline, capture_id, result_model=PerceptionResponse):

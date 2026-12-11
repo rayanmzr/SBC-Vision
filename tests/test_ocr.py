@@ -648,3 +648,48 @@ def test_complex_demo_reads_ten_conditions_and_rejects_the_cheaper_invalid_playe
         assert len(list_items(db)) == 9
     team = [Assignment.model_validate(a) for a in report["solution"]["assignments"]]
     assert validate(challenge, pool, team) == []
+
+
+@pytest.mark.parametrize("complete_retry", [True, False])
+def test_incomplete_high_confidence_stats_trigger_a_local_read(
+    tmp_path, monkeypatch, complete_retry
+):
+    path = tmp_path / "stats.png"
+    Image.new("RGB", (250, 100), "black").save(path)
+    spec = OcrInput(
+        capture_id="stats-retry",
+        regions=[
+            {
+                "element_id": "card",
+                "field": "stats",
+                "bbox": {"x": 0, "y": 0, "width": 240, "height": 90},
+            }
+        ],
+    )
+
+    def words(text, confidence):
+        return [
+            {
+                "text": t,
+                "confidence": confidence,
+                "x": 10 + i * 3,
+                "y": 10,
+                "width": 2,
+                "height": 10,
+                "line": (1, 1, 1),
+            }
+            for i, t in enumerate(text.split())
+        ]
+
+    original = words("PAC SHO PAS DRI DEF PHY 80 85 75 72", 0.99)
+    retry = words(
+        "PAC SHO PAS DRI DEF PHY 80 85 86 88 75 72" if complete_retry else "PAC SHO 80 85", 0.92
+    )
+    reader = Mock(return_value=retry)
+    monkeypatch.setattr("sbc_vision.sbc_engine.ocr.ocr_words", reader)
+    result = read_regions(path, spec, words=original)[0]
+    reader.assert_called_once()
+    assert result["method"] == ("region" if complete_retry else "global")
+    assert result["confidence"] == (0.92 if complete_retry else 0.99)
+    if complete_retry:
+        assert result["text"] == "PAC SHO PAS DRI DEF PHY 80 85 86 88 75 72"

@@ -1,3 +1,4 @@
+import { SIMULATOR_URL, requireActionPage, type ActionTarget } from './action-target';
 import { requestJson } from './api';
 import {
     activeContext,
@@ -30,14 +31,48 @@ export type VisionFrame = {
         }>;
     } | null;
 };
+export type VisionTrack = {
+    id: string;
+    page: number;
+    candidate_ids: number[];
+    catalogue: { name: string; rating: number; positions: string[] } | null;
+    rating_source: 'ocr' | 'catalogue' | null;
+    ocr_fields: Record<
+        string,
+        {
+            value: string | number | Record<string, number>;
+            confidence: number;
+            capture_id: string;
+        }
+    >;
+    issues: string[];
+    needs_confirmation: true;
+};
 export type VisionReport = {
+    capture_ids?: string[];
+    tracking?: {
+        complete: boolean;
+        instances: number;
+        pages: number;
+        identified: number;
+        pending: number;
+        copies: Record<string, number>;
+        issues: string[];
+        tracks: VisionTrack[];
+    } | null;
     source: 'vision';
     captures: number;
     readings: number;
     identified: number;
     uncertain: number;
     complete: boolean;
-    inventory_updated: false;
+    inventory_updated: boolean;
+    confirmation?: {
+        items: number;
+        protected: number;
+        loans: number;
+        excluded: number;
+    };
     cards_observed?: number;
     coverage_complete?: boolean;
     unread_rows?: Array<{ page: number; row: number }>;
@@ -51,15 +86,20 @@ export type VisionReport = {
 };
 
 // Actionneur générique : aucun nom, attribut de joueur, sélecteur ou HTML n'est lu.
-export function visionPointInTab(command: {
-    type: 'click' | 'scroll';
-    x: number;
-    y: number;
-    amount: number;
-}) {
+export function visionPointInTab(
+    command: {
+        type: 'click' | 'scroll';
+        x: number;
+        y: number;
+        amount: number;
+    },
+    simulatorUrl?: string,
+) {
     if (
-        !['ea.com', 'www.ea.com'].includes(location.hostname) ||
-        !location.pathname.includes('/ultimate-team/web-app/')
+        simulatorUrl
+            ? location.href !== simulatorUrl
+            : !['ea.com', 'www.ea.com'].includes(location.hostname) ||
+              !location.pathname.includes('/ultimate-team/web-app/')
     )
         throw new Error('Ouvrir la Web App EA.');
     const { type, x, y, amount } = command;
@@ -112,12 +152,14 @@ export async function scanVision(
     signal: AbortSignal,
     progress: (message: string) => void,
     maxFrames = 500,
+    target: ActionTarget = 'ea',
 ): Promise<VisionReport> {
     if (!Number.isInteger(maxFrames) || maxFrames < 3 || maxFrames > 500)
         throw new Error('Le parcours vision demande entre 3 et 500 captures.');
     const initial = await activeContext(signal),
         captureIds: string[] = [],
         actions: Array<{ capture_id: string; action: Control | 'up' | 'down' }> = [];
+    requireActionPage(initial.viewport.href, target);
     let capture: TabCapture | undefined,
         frame: VisionFrame | undefined,
         complete = false;
@@ -137,6 +179,8 @@ export async function scanVision(
         )
             throw new Error('L’onglet a changé ; arrêt du scan vision.');
         capture = await captureActiveTab(signal);
+        if (!sameContext(capture.context, context))
+            throw new Error('L’onglet a changé avant la capture vision.');
         const id = crypto.randomUUID();
         const result = await requestJson(
             base,
@@ -203,16 +247,15 @@ export async function scanVision(
                       (hasUnread ? 1.35 : 2.2),
               )
             : context.viewport.height * 0.38;
+        const command: Parameters<typeof visionPointInTab>[0] = {
+            type: scroll ? 'scroll' : 'click',
+            ...point,
+            amount: action === 'up' ? -100000 : scrollStep,
+        };
         const results = await chrome.scripting.executeScript({
             target: { tabId: initial.tabId, documentIds: [initial.documentId] },
             func: visionPointInTab,
-            args: [
-                {
-                    type: scroll ? 'scroll' : 'click',
-                    ...point,
-                    amount: action === 'up' ? -100000 : scrollStep,
-                },
-            ],
+            args: target === 'simulator' ? [command, SIMULATOR_URL] : [command],
         });
         if (!results.some((r) => r.frameId === 0 && r.result === true))
             throw new Error('L’action vision n’a pas été confirmée.');

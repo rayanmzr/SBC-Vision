@@ -1,22 +1,37 @@
 # Extension Chrome SBC Vision — SBV-015
 
-Le popup propose **Scanner mon club** et **Compléter ce SBC**. La date de la dernière
-analyse enregistrée s'affiche au-dessus du bouton de scan. Le menu **Options de l'extension**
-de Chrome ouvre les réglages de connexion, le journal et les vues de diagnostic.
+L'accueil courant est limité à **Scanner mon club** et **Calculer la composition**. La connexion
+se fait lors de l'action, sans bouton intermédiaire. Options regroupe budget, plafond
+par carte et configuration du serveur. Le diagnostic ouvre les vues de développement
+décrites ci-dessous ; elles ne sont plus l'accueil de l'extension.
 
-**Compléter ce SBC** lit les conditions dans le DOM. Le budget et le plafond par carte
-sont déterminés au calcul. Le contrôleur ne place que les cartes du club déprotégées et
-identifiées sans ambiguïté. Le popup affiche le nombre de placements réussis ou garde
-la proposition si un achat ou une vérification manuelle est nécessaire. Les achats et
-la validation finale restent manuels.
+**Calculer la composition** lit le titre, les conditions et les cases ouvertes d’un SBC
+vide sur une capture. Le terrain A1 affiche la proposition, ses joueurs, ses coûts et
+les conditions vérifiées. **Placer cette équipe** lance ensuite la recherche visuelle du
+joueur prévu pour chaque case. Le contrôleur vérifie la version avant le clic et la case
+remplie sur la capture suivante. Les achats et la soumission du SBC restent manuels.
+Ce parcours visuel est testé sur le simulateur de bureau en anglais.
 
-**Vision + OCR uniquement** ouvre **Club → Players** depuis l'écran EA courant avec
-des boutons repérés dans les captures. Le défilement et la lecture utilisent les pixels.
-Images, régions OCR et actions sont conservées côté serveur dans `vision_proof/`.
-L'inventaire utilisé pour les SBC reste celui du dernier scan HTML confirmé.
+Le choix **Vision + OCR uniquement** parcourt le club depuis les captures : contrôle
+des boutons lus par OCR, défilement et nouvelles observations. Aucun lecteur HTML
+de joueurs ni secours HTML n'est appelé. Images, régions OCR et actions sont conservées
+côté serveur dans `vision_proof/`, à côté de la base locale. Le bilan suit les lignes
+entre les captures, distingue les copies identiques et regroupe les lectures OCR.
+Il présente les versions proposées, les lectures à corriger et les notes issues du catalogue.
+**Voir la capture** ouvre les pixels d’une ligne à relire.
+Le relevé se recharge à la réouverture du popup ; l'inventaire confirmé
+reste distinct. Ce mode vise la preuve pédagogique, sans prétendre reconnaître les
+exemplaires, prêts ou joueurs actifs qui ne sont pas lisibles sur l'image.
 
-Les deux modes affichent le même bilan avec les observations, les versions identifiées
-et les correspondances à vérifier. Les détails indiquent les mesures propres au mode choisi.
+Le formulaire **Confirmer l’inventaire** permet de corriger les versions, de marquer
+les prêts et les cartes de l’équipe active, puis d’enregistrer le comptage après
+confirmation. **Comparer la carte** affiche les pixels de la ligne dans le formulaire.
+Chaque ligne doit être classée ; une version incertaine doit être choisie ou la ligne
+explicitement exclue. Les choix sont conservés dans la session Chrome après fermeture
+du popup. L’enregistrement remplace le précédent comptage issu d’un scan et conserve
+les protections existantes. Le solveur peut ensuite utiliser cet inventaire visuel.
+Les exemplaires d’une même version restent distincts dans l’inventaire. Leur
+placement est bloqué si le contrôleur ne peut pas distinguer l’exemplaire choisi.
 
 **HTML rapide** rejoint automatiquement Club → Players depuis l'écran EA courant et
 revient à la première page. Utiliser le vrai popup depuis l'icône de l'extension pour la
@@ -44,7 +59,11 @@ React construit les champs, boutons et résultats. TypeScript vérifie les types
 le développement. Vite sert l'aperçu et produit les fichiers installables. Manifest V3
 décrit l'extension à Chrome. Le modèle de vision restera dans l'API Python.
 
-Le parcours est : image choisie → requête HTTP → API Python → JSON → affichage.
+Le parcours principal est **Scanner mon club → ouvrir un SBC → Calculer la composition → vérifier l’équipe → Placer cette équipe**. Les filtres du club sont réinitialisés avant le scan pour parcourir toutes les pages. SQLite conserve le relevé complet, les versions identifiées et les protections. Les observations ambiguës restent consultables dans le diagnostic.
+
+Le rapport et le contexte du SBC sont conservés dans la session Chrome après fermeture du popup. Lors du placement, le contrôleur revérifie l’onglet, le document, les conditions, les cases vides et la révision de l’inventaire. Modifier le budget, le plafond, le serveur ou les protections nécessite un nouveau calcul. Une proposition confirmée est consommée avant les clics, et la validation finale du défi reste manuelle.
+
+Le parcours d’analyse est image choisie → requête HTTP → API Python → JSON → affichage.
 
 Dans **Réglages**, saisir l'adresse du serveur et, pour un serveur partagé,
 **Clé API (si demandée)**, puis vérifier la connexion. La clé reste uniquement en mémoire pour l'adresse exacte de l'API ;
@@ -296,3 +315,17 @@ les copies ambiguës et les cartes de l'équipe active sont refusées.
 
 Références : [réseau des extensions](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests),
 [permissions optionnelles](https://developer.chrome.com/docs/extensions/reference/api/permissions).
+
+### Tester avec le simulateur FC 27
+
+Charger `dist/` comme extension non empaquetée, ouvrir <http://127.0.0.1:4317/> et
+cliquer sur l’icône SBC Vision. Dans **Environnement**, choisir **Simulateur local**.
+L’extension utilise alors le serveur de démonstration sur <http://127.0.0.1:8027/> ;
+celui-ci doit annoncer la capacité `simulator` et retourner un inventaire `demo`.
+Le choix de l’environnement est mémorisé sur cet appareil.
+
+1. Choisir **Vision + OCR uniquement** et scanner le club. Vérifier les lignes
+   incertaines, les prêts et les protections, puis confirmer l’inventaire.
+2. Ouvrir une composition vide dans le simulateur et cliquer sur **Calculer la composition**.
+3. Contrôler les joueurs, le coût et les conditions lues dans l’aperçu. Cliquer sur
+   **Placer cette équipe** et vérifier les cases remplies dans le simulateur.

@@ -37,6 +37,8 @@ async def lifespan(application: FastAPI):
         if not os.getenv("SBC_DETECTOR"):
             raise RuntimeError("Configurer SBC_DETECTOR avec le type et le chemin du modèle.")
         config = get_sbc_config()
+        if config and config.simulator and not sbc_available(config):
+            raise RuntimeError("Le simulateur nécessite sa propre base initialisée.")
         application.state.perception_pipeline = DetectorPipeline(
             os.environ["SBC_DETECTOR"],
             float(os.getenv("SBC_DETECTION_THRESHOLD", "0.61")),
@@ -127,6 +129,7 @@ def capabilities(
         "inventory": engine,
         "solver": engine,
         "sbc_workspace": engine,
+        "simulator": bool(engine and config and config.simulator),
         "controller": False,
         "live_actions_enabled": False,
     }

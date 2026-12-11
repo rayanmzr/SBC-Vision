@@ -253,3 +253,29 @@ it('signale un placement déjà effectué si la composition diverge ensuite', as
     expect(added).toHaveBeenCalledOnce();
     expect(submitted).not.toHaveBeenCalled();
 });
+
+it('remplit le simulateur uniquement depuis sa page et avec son inventaire fictif', async () => {
+    const p = proposal();
+    const page = new URL('http://127.0.0.1:4317/');
+    const simulator = {
+        ...context,
+        viewport: { ...context.viewport, href: page.href },
+    };
+    p.context = simulator;
+    p.mode = 'demo';
+    p.report.data_kind = 'synthetic';
+    const run = () =>
+        fillSbc('http://127.0.0.1:8027', p, new AbortController().signal, vi.fn(), 'simulator');
+    await expect(run()).rejects.toThrow('simulateur local');
+    expect(added).not.toHaveBeenCalled();
+    vi.stubGlobal('location', page);
+    vi.mocked(activeContext).mockResolvedValue(simulator);
+    vi.mocked(loadWorkspace).mockResolvedValue({
+        ...fixture.workspace,
+        mode: 'demo',
+        revision: p.revision,
+    } as Awaited<ReturnType<typeof loadWorkspace>>);
+    await expect(run()).resolves.toBe(1);
+    expect(added).toHaveBeenCalledOnce();
+    expect(submitted).not.toHaveBeenCalled();
+});

@@ -1468,3 +1468,86 @@ body:has(.stadium-app) {
     overflow-wrap: anywhere;
     font-size: 0.8rem;
 }
+
+.quick-inventory {
+    margin: 16px 0;
+    color: var(--stadium-lime);
+    line-height: 1.5;
+}
+.quick-proposal {
+    margin-top: 24px;
+    display: grid;
+    gap: 14px;
+}
+.quick-proposal > h2,
+.quick-proposal > p {
+    margin: 0;
+}
+.quick-proposal > .primary-button {
+    width: 100%;
+    min-height: 56px;
+    justify-content: center;
+}
+.quick-proposal details li {
+    margin: 8px 0;
+    line-height: 1.5;
+}
+
+.vision-row-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin-top: 10px;
+}
+
+.vision-inventory {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line, #34453d);
+}
+.vision-search {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.vision-choice-list {
+    list-style: none;
+    padding: 0;
+    max-height: 480px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.vision-choice-list li {
+    padding: 14px 10px;
+    margin-bottom: 8px;
+    border: 1px solid #34453d;
+    border-radius: 10px;
+}
+.vision-choice-list label,
+.vision-search label {
+    display: grid;
+    gap: 5px;
+    margin-top: 8px;
+    font-size: 12px;
+}
+.vision-choice-list select {
+    width: 100%;
+    min-width: 0;
+}
+.vision-confirm {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: 12px;
+    margin: 14px 0;
+}
+.vision-confirm input {
+    width: auto;
+    flex: 0 0 auto;
+    margin-top: 2px;
+}
+.vision-receipt {
+    border-left: 3px solid #b7ec53;
+    padding: 10px;
+    background: #17251d;
+}
