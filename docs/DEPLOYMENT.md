@@ -1,8 +1,8 @@
 # API Docker et préparation du partage — issue #18
 
-Ce lot prépare et vérifie le service **en local**. Aucun hébergeur n'a été choisi,
-aucun service payant ni déploiement public n'a été créé. Le choix du fournisseur,
-du budget, du domaine et du proxy HTTPS reste à faire avec l'équipe.
+L'API de perception HTTPS est déployée sur Cloud Run en `europe-west1`.
+Les sections 1 à 6 décrivent le lancement local et la configuration pour un accès partagé.
+Les sections 7 et 8 couvrent l'image avec le modèle ONNX et le test d'inférence à distance.
 
 ## 1. Construire le service
 

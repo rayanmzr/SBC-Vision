@@ -2,7 +2,20 @@
 
 Exécuter depuis la racine du dépôt après la [configuration locale](../README.md). Les démos utilisent Tesseract avec la langue `eng`. Les fichiers produits vont dans `data/processed/` et restent locaux.
 
-## Parcours à montrer
+## Montrer le JSON de perception
+
+Dans **Options de l'extension → Analyser**, envoyer la
+[capture de démonstration](../data/fixtures/perception.synthetic.png) à l'API avec le
+modèle chargé. Montrer les boîtes, les classes et les actions dans la réponse JSON.
+Le [guide de déploiement](DEPLOYMENT.md#8-mesure-sur-cloud-run) donne les latences
+observées avec cette capture sur Cloud Run.
+
+Pour montrer le parcours sur EA, partir de l'accueil ou d'un SBC et lancer
+**Scanner mon club** en mode **Vision + OCR uniquement**. Le scan ouvre Club → Players,
+puis lit les cartes à partir des captures. Le [bilan d'évaluation](EVALUATION.md#sortie-json-sur-cinq-écrans-ea-rejoués)
+donne les résultats et le périmètre des essais.
+
+## Rejouer les SBC fictifs
 
 ```bash
 python -m sbc_vision.sbc_engine demo
@@ -39,7 +52,10 @@ Le contrôle sort avec le code 2 et demande de recalculer la proposition, avec `
 
 ## Mesurer l'OCR sur un lot indépendant
 
-Le diagnostic disponible utilise des écrans qui ont servi aux corrections. Sur ses trois premiers écrans et 26 champs annotés, le CER est passé de 14,2 % à 4,3 %, l'exactitude de 19 à 22 champs et les lectures inconnues de cinq à deux. Le test indépendant sur la Web App reste à réaliser.
+Le [test indépendant du 7 décembre](https://github.com/rayanmzr/SBC-Vision/issues/20)
+couvre six captures de la Web App EA et 31 champs, avec des régions annotées à la main.
+Le CER est de 1,5 %. Le test compte 26 champs exacts et quatre champs inconnus.
+Les étapes ci-dessous permettent de refaire la mesure sur une autre session.
 
 1. Figer le commit, la version de Tesseract, la langue `eng` et le seuil 0,75 avant de lire les résultats.
 2. Préparer une nouvelle session de capture en lecture seule. Consigner le zoom, le viewport et la date. Prendre deux pages du club, deux fiches de carte et deux écrans de conditions de SBC, dont un avec plusieurs contraintes. Employer des écrans distincts des exemples de développement. Garder les captures et annotations hors de Git. Les fenêtres des deux fiches doivent permettre d'annoter la note, le nom et le poste.

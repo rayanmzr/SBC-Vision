@@ -57,7 +57,7 @@ Python **3.11 ou 3.12**. Depuis la racine du dépôt :
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -c requirements.lock -e '.[dev,data,solver,ocr]'
+make install
 uvicorn sbc_vision.api.main:app --reload
 ```
 
@@ -103,7 +103,19 @@ après un déplacement du dépôt, car Chrome identifie l'extension par le chemi
 
 ### Lecture d'une capture EA dans l'extension
 
-Installer les options `.[dev,data,solver,ocr,vision,explain]`, Tesseract et construire l'extension avec `cd frontend && pnpm install --frozen-lockfile && pnpm build`. Télécharger les poids de la release `modeles-v1` et vérifier leur empreinte avec `SHA256SUMS` ; ils restent hors de Git.
+Après le [démarrage local](#démarrage-local), arrêter l'API de base avant de lancer
+le profil vision sur le même port. Avec Node.js 24 et pnpm 11.25.0, construire l'extension
+depuis la racine du dépôt.
+
+```bash
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+```
+
+Placer `yolo26s-easysbc-ft-s0.onnx` de la [release modeles-v1](https://github.com/rayanmzr/SBC-Vision/releases/tag/modeles-v1)
+dans `data/processed/models/` et vérifier son empreinte dans `SHA256SUMS`. Préparer la base
+du catalogue au même emplacement que dans la commande ci-dessous avec
+`python -m sbc_vision.sbc_engine import --pages 2` pour un essai limité.
 
 ```bash
 SBC_PERCEPTION_MODE=detector \
@@ -113,7 +125,9 @@ SBC_ENGINE_MODE=local SBC_ENGINE_DATABASE=data/processed/futbin_fc27.sqlite3 \
 uvicorn sbc_vision.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Dans `chrome://extensions`, charger le dossier `frontend/dist` non empaqueté. Régler l'API sur `http://127.0.0.1:8000`, ouvrir Options → Diagnostic, puis Analyser et choisir une capture EA ou capturer l'onglet à la demande. Le serveur détecte les cartes, place leurs régions puis lance l'OCR. Les lectures incertaines restent visibles ; aucun exemplaire ni SBC n'est confirmé automatiquement. Les exemplaires ajoutés explicitement sont protégés par défaut. Les conditions ne passent au solveur que si elles sont disponibles et complètes.
+Dans `chrome://extensions`, charger le dossier `frontend/dist` non empaqueté. Ouvrir
+**Options de l'extension** de Chrome, régler l'API sur `http://127.0.0.1:8000` dans
+**Réglages**, puis ouvrir **Analyser** et choisir une capture EA. Le serveur détecte les cartes, place leurs régions puis lance l'OCR. Les lectures incertaines restent visibles ; aucun exemplaire ni SBC n'est confirmé automatiquement. Les exemplaires ajoutés explicitement sont protégés par défaut. Les conditions ne passent au solveur que si elles sont disponibles et complètes.
 
 Le poids livré par Saber sert de point de départ ; son entraînement initial ne constitue pas une validation sur EA. Sur une capture EA de développement, trois miniatures sont détectées et leurs lectures sont exploitables ; une version reste ambiguë. Sur une capture de composition, seuls quatre des onze emplacements sont détectés et les régions des conditions ne sont pas produites automatiquement. Les régions manuelles restent utilisables par la route OCR pour diagnostiquer ces erreurs. Ce petit lot a servi au réglage, pas à une évaluation indépendante. Ces limites doivent être corrigées et mesurées sur EA avant d'annoncer un parcours autonome.
 
