@@ -165,5 +165,22 @@ La CI démarre cette image, vérifie le modèle et lance une analyse HTTP sur un
 
 Vérifier `model_loaded: true`, puis configurer l'URL HTTPS et la clé dans **Réglages**
 de l'extension. Dans **Analyser**, envoyer une capture publique ou fictive adaptée au
-modèle, vérifier le JSON et relever la latence. Le choix du fournisseur, le déploiement
-et les mesures à distance restent suivis dans #18.
+modèle, vérifier le JSON et relever la latence.
+
+## 8. Mesure sur Cloud Run
+
+Le 11 décembre 2026, 21 requêtes HTTPS authentifiées et séquentielles ont été
+envoyées depuis Cloud Shell à `POST /api/v1/perception/analyze` dans `europe-west1`,
+avec la même [capture fictive](../data/fixtures/perception.synthetic.png). Les
+21 réponses ont renvoyé un HTTP 200 et les deux éléments attendus.
+
+| Mesure | Temps |
+| --- | ---: |
+| Première requête de la série | 6,892 s |
+| Médiane des 20 requêtes suivantes | 5,852 s |
+| 95ᵉ centile des 20 requêtes suivantes (interpolation linéaire) | 6,493 s |
+
+La mesure couvre l'aller-retour HTTPS et la lecture du JSON. Elle porte sur cette
+capture, depuis Cloud Shell, avec une seule requête à la fois. La révision déployée
+et la procédure de relance sont documentées dans le
+[ticket de déploiement](https://github.com/rayanmzr/SBC-Vision/issues/18).

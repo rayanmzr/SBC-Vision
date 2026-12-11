@@ -76,6 +76,12 @@ rappel 14,1 %). Le détecteur généraliste manque donc beaucoup de commandes pr
 les scènes rejouées. Ce score porte sur le JSON de perception et sur ces cinq classes.
 Le scan du club utilise un parcours OCR spécialisé, évalué séparément.
 
+Sur le même simulateur, les coordonnées OCR ont permis de cliquer sur **Club**, puis
+sur **Players** dans Chromium depuis trois points de départ (accueil, SBC quotidien,
+SBC à onze). Les clics suivent les coordonnées renvoyées par l'API locale et le
+simulateur rejoue les transitions. Les trois parcours ont atteint la liste. Cette
+mesure couvre la navigation initiale du scan.
+
 ## Premier cas de solveur fictif
 
 La démo `python -m sbc_vision.sbc_engine solve --demo` compare les deux méthodes sur trois emplacements et des prix inventés. Elle vérifie un coût économique de 2 600 pour la sélection simple et de 2 100 pour CP-SAT. Une énumération exhaustive du petit pool confirme le résultat dans les tests. Ces valeurs servent à contrôler l'algorithme, pas à annoncer une performance sur les SBC EA FC.
