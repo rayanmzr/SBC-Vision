@@ -1,0 +1,315 @@
+{
+  "images": 7,
+  "threshold": 0.6060522079467772,
+  "threshold_source": "best F1 on this split",
+  "kind": {
+    "mAP50": 0.9834983498349835,
+    "mAP50_95": 0.9716797556085174,
+    "AP50": {
+      "button": 1.0,
+      "card": 1.0,
+      "input": 1.0,
+      "link": 0.900990099009901,
+      "menu": 1.0,
+      "slot": 1.0
+    },
+    "AP50_95": {
+      "button": 0.9787348278519531,
+      "card": 0.9503536067892503,
+      "input": 1.0,
+      "link": 0.9009900990099011,
+      "menu": 1.0,
+      "slot": 1.0
+    },
+    "mAP50_ci95": [
+      0.9524752475247524,
+      1.0
+    ],
+    "operating_point": {
+      "button": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 86,
+        "pred": 86,
+        "gt": 86
+      },
+      "card": {
+        "precision": 0.9090909090909091,
+        "recall": 1.0,
+        "f1": 0.9523809523809523,
+        "tp": 10,
+        "pred": 11,
+        "gt": 10
+      },
+      "input": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 1,
+        "pred": 1,
+        "gt": 1
+      },
+      "link": {
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9473684210526316,
+        "tp": 54,
+        "pred": 54,
+        "gt": 60
+      },
+      "menu": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 2,
+        "pred": 2,
+        "gt": 2
+      },
+      "slot": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 5,
+        "pred": 5,
+        "gt": 5
+      },
+      "_all": {
+        "precision": 0.9937106918238994,
+        "recall": 0.9634146341463414,
+        "f1": 0.978328173374613,
+        "tp": 158,
+        "pred": 159,
+        "gt": 164
+      }
+    }
+  },
+  "action": {
+    "mAP50": 0.9867775239062367,
+    "mAP50_95": 0.9823162983262478,
+    "AP50": {
+      "click": 0.9603325717187102,
+      "fill": 1.0,
+      "select": 1.0
+    },
+    "AP50_95": {
+      "click": 0.9469488949787431,
+      "fill": 1.0,
+      "select": 1.0
+    },
+    "mAP50_ci95": [
+      0.9685124305113438,
+      1.0
+    ],
+    "operating_point": {
+      "click": {
+        "precision": 0.9935897435897436,
+        "recall": 0.9627329192546584,
+        "f1": 0.9779179810725552,
+        "tp": 155,
+        "pred": 156,
+        "gt": 161
+      },
+      "fill": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 1,
+        "pred": 1,
+        "gt": 1
+      },
+      "select": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 2,
+        "pred": 2,
+        "gt": 2
+      },
+      "_all": {
+        "precision": 0.9937106918238994,
+        "recall": 0.9634146341463414,
+        "f1": 0.978328173374613,
+        "tp": 158,
+        "pred": 159,
+        "gt": 164
+      }
+    }
+  },
+  "interactive": {
+    "mAP50": 0.9603337692259791,
+    "mAP50_95": 0.9470338637373985,
+    "AP50": {
+      "interactive": 0.9603337692259791
+    },
+    "AP50_95": {
+      "interactive": 0.9470338637373985
+    },
+    "mAP50_ci95": [
+      0.9106617512105104,
+      1.0
+    ],
+    "operating_point": {
+      "interactive": {
+        "precision": 0.9937106918238994,
+        "recall": 0.9634146341463414,
+        "f1": 0.978328173374613,
+        "tp": 158,
+        "pred": 159,
+        "gt": 164
+      },
+      "_all": {
+        "precision": 0.9937106918238994,
+        "recall": 0.9634146341463414,
+        "f1": 0.978328173374613,
+        "tp": 158,
+        "pred": 159,
+        "gt": 164
+      }
+    }
+  },
+  "recall_by_size": {
+    "small": {
+      "recall": 1.0,
+      "count": 39
+    },
+    "medium": {
+      "recall": 1.0,
+      "count": 98
+    },
+    "large": {
+      "recall": 0.7777777777777778,
+      "count": 27
+    }
+  },
+  "confusion": {
+    "classes": [
+      "button",
+      "input",
+      "link",
+      "menu",
+      "checkbox",
+      "card",
+      "slot",
+      "background"
+    ],
+    "matrix": [
+      [
+        86,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        54,
+        0,
+        0,
+        0,
+        0,
+        6
+      ],
+      [
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        10,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0
+      ]
+    ]
+  },
+  "latency_ms": {
+    "p50": 369.41,
+    "p95": 587.0059999999999,
+    "mean": 420.0028571428571
+  },
+  "by_device": {
+    "default_1280-720": {
+      "images": 2,
+      "mAP50": 1.0
+    },
+    "default_1366-768": {
+      "images": 2,
+      "mAP50": 0.9107410741074108
+    },
+    "default_1536-864": {
+      "images": 2,
+      "mAP50": 1.0
+    },
+    "default_1920-1080": {
+      "images": 1,
+      "mAP50": 1.0
+    }
+  },
+  "detector": {
+    "name": "yolo-onnx:yolo26s-easysbc-ft-s0",
+    "spec": "yolo:data/processed/models/yolo26s-easysbc-ft-s0.onnx"
+  },
+  "subset": {
+    "split": "near-val",
+    "count": 7,
+    "seed": 0,
+    "one_per": "group",
+    "bootstrap_by": "group",
+    "near_duplicate_max": null,
+    "pages_excluded_near_duplicates": 0
+  }
+}

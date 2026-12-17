@@ -1,0 +1,42 @@
+{
+  "split": "ood",
+  "images": 48,
+  "a": {
+    "name": "yolo-onnx:yolo26s-webui-1280-s0",
+    "spec": "yolo:data/processed/models/yolo26s-webui-1280-s0.onnx"
+  },
+  "b": {
+    "name": "opencv-gbdt",
+    "spec": "opencv:data/processed/models/opencv-gbdt-v1.pkl"
+  },
+  "kind": {
+    "mAP50_a": 0.3402676266834276,
+    "mAP50_b": 0.14759063677971224,
+    "mean_diff": 0.1944862985462119,
+    "ci95": [
+      -0.023723331485658965,
+      0.38022401840084796
+    ],
+    "p_not_better": 0.048
+  },
+  "action": {
+    "mAP50_a": 0.31272847517429225,
+    "mAP50_b": 0.2010854506980503,
+    "mean_diff": 0.1438804622999203,
+    "ci95": [
+      0.02627194250593043,
+      0.29294185096373415
+    ],
+    "p_not_better": 0.004
+  },
+  "interactive": {
+    "mAP50_a": 0.455088335640312,
+    "mAP50_b": 0.23853178738471653,
+    "mean_diff": 0.2192657043606929,
+    "ci95": [
+      0.024352517777374717,
+      0.38652930501264365
+    ],
+    "p_not_better": 0.016
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "split": "near-test",
+  "images": 16,
+  "a": {
+    "name": "yolo-onnx:yolo26s-easysbc-ft-s0",
+    "spec": "yolo:data/processed/models/yolo26s-easysbc-ft-s0.onnx"
+  },
+  "b": {
+    "name": "yolo-onnx:yolo26s-webui-1280-s0",
+    "spec": "yolo:data/processed/models/yolo26s-webui-1280-s0.onnx"
+  },
+  "kind": {
+    "mAP50_a": 0.9591257514224202,
+    "mAP50_b": 0.08354920207512677,
+    "mean_diff": 0.8521656310151339,
+    "ci95": [
+      0.694502922572428,
+      0.9393365177233673
+    ],
+    "p_not_better": 0.0
+  },
+  "action": {
+    "mAP50_a": 0.9582215280648194,
+    "mAP50_b": 0.15700062201634374,
+    "mean_diff": 0.7474753515688611,
+    "ci95": [
+      0.47382249478522964,
+      0.9037440607648545
+    ],
+    "p_not_better": 0.0
+  },
+  "interactive": {
+    "mAP50_a": 0.8751637203183091,
+    "mAP50_b": 0.30252596932918263,
+    "mean_diff": 0.5650004656093375,
+    "ci95": [
+      0.41206901728665946,
+      0.7138435411835764
+    ],
+    "p_not_better": 0.0
+  }
+}
