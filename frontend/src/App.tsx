@@ -261,8 +261,16 @@ export default function App() {
                         <h3>Composition proposée</h3>
                         <p>
                             {proposal.solution.purchase_cost === 0 ? 'Club uniquement · ' : ''}
-                            Achats : {credits(proposal.solution.purchase_cost)} · Valeur des cartes
-                            utilisées : {credits(proposal.solution.sacrifice_value)}
+                            {proposal.selected_candidates.some(
+                                (c) =>
+                                    !c.owned &&
+                                    olderThanDay(c.observed_at, proposal.price_reference_at),
+                            )
+                                ? 'Achats estimés (prix à vérifier)'
+                                : 'Achats'}
+                            {' : '}
+                            {credits(proposal.solution.purchase_cost)} · Valeur des cartes utilisées
+                            : {credits(proposal.solution.sacrifice_value)}
                             {proposal.selected_candidates.some(
                                 (c) =>
                                     c.owned &&
@@ -278,6 +286,13 @@ export default function App() {
                                     <li key={a.slot}>
                                         {proposal.challenge.positions?.[a.slot] ?? 'Carte'} :{' '}
                                         {c?.name} {c?.rating} · {c?.owned ? 'club' : 'à acheter'}
+                                        {c &&
+                                            !c.owned &&
+                                            olderThanDay(
+                                                c.observed_at,
+                                                proposal.price_reference_at,
+                                            ) &&
+                                            ' · dernier prix connu'}
                                     </li>
                                 );
                             })}

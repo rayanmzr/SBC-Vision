@@ -111,6 +111,19 @@
           "title": "Is Rare",
           "type": "boolean"
         },
+        "rare_type": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rare Type"
+        },
         "owned": {
           "title": "Owned",
           "type": "boolean"
@@ -290,6 +303,7 @@
             "rating",
             "rated",
             "rare",
+            "rarity",
             "nation",
             "league",
             "club",

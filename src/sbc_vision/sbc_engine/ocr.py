@@ -12,7 +12,7 @@ from pathlib import Path
 import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
-from .models import STATS_UNCERTAIN, CardReading, Challenge, Condition, OcrInput
+from .models import STATS_UNCERTAIN, TOTW_RARE_TYPE, CardReading, Challenge, Condition, OcrInput
 from .players import BASE_STATS, find_candidates, find_vision_candidates, normalize_name
 
 POSITIONS = {
@@ -677,33 +677,75 @@ def number(text):
 
 
 def catalogue_targets(db):
-    targets, populated = defaultdict(set), defaultdict(set)
+    targets, populated, names = defaultdict(set), defaultdict(set), defaultdict(set)
+
+    def add(kind, identifier, name, known):
+        entity = kind, identifier
+        key = normalize_name(name)
+        targets[key].add(entity)
+        names[entity].add(name)
+        if known:
+            populated[key].add(entity)
+
     for kind, identifier, name, count in db.execute(
         "SELECT kind, id, name, player_count FROM catalogue_entities"
     ):
-        key = normalize_name(name)
-        targets[key].add((kind, identifier))
-        if count:
-            populated[key].add((kind, identifier))
+        add(kind, identifier, name, count)
     for row in db.execute("SELECT data FROM cards"):
         card = json.loads(row["data"])
         for field in ("nation", "league", "club"):
             name, identifier = card.get(f"{field}_name"), card.get(f"{field}_id")
             if name and identifier:
-                key = normalize_name(name)
-                targets[key].add((field, identifier))
-                populated[key].add((field, identifier))
-    return targets, populated
+                add(field, identifier, name, True)
+    return targets, populated, names
+
+
+def entity_words(name):
+    words = (normalize_name(word) for word in re.findall(r"[^\W_]+", name))
+    return tuple("utd" if word == "united" else word for word in words if word)
+
+
+def entity_name_matches(label, name, kind):
+    expected, candidate = entity_words(label), entity_words(name)
+    if expected == candidate:
+        return bool(expected)
+    if kind == "club" and abs(len(expected) - len(candidate)) == 1:
+        shorter, longer = sorted((expected, candidate), key=len)
+        # EA et le catalogue peuvent diverger sur la présence d'une année de fondation.
+        if shorter and (
+            (longer[1:] == shorter and re.fullmatch(r"(?:18|19|20)\d{2}", longer[0]))
+            or (longer[:-1] == shorter and re.fullmatch(r"(?:18|19|20)\d{2}", longer[-1]))
+        ):
+            return True
+    # Une abréviation doit laisser au moins un mot exact. L'appelant exige une identité unique.
+    return (
+        len(expected) == len(candidate) >= 2
+        and any(a == b for a, b in zip(expected, candidate, strict=True))
+        and all(
+            a == b or (len(a) >= 3 and a.isalpha() and b.startswith(a))
+            for a, b in zip(expected, candidate, strict=True)
+        )
+    )
 
 
 def resolve_targets(label, catalogue):
-    targets, populated = catalogue
+    targets, populated, names = catalogue
+    known = set().union(*populated.values())
 
     def lookup(name, field=None):
         key = normalize_name(name)
         matches = {t for t in targets.get(key, ()) if field is None or t[0] == field}
-        # Le fournisseur liste aussi des homonymes sans aucune carte Ultimate Team.
-        return (matches & populated.get(key, set())) or matches
+        # Le fournisseur liste aussi des homonymes sans carte Ultimate Team.
+        if matches:
+            return (matches & populated.get(key, set())) or matches
+        if key:
+            matches = {
+                (kind, identifier)
+                for (kind, identifier), display_names in names.items()
+                if (field is None or kind == field)
+                and any(entity_name_matches(name, display, kind) for display in display_names)
+            }
+        return (matches & known) or matches
 
     if matches := lookup(label):
         if len(matches) == 1:
@@ -843,6 +885,8 @@ def parse_requirements(text, db, *, positions, market, budget):
                 quality = normalize_name(label)
                 if rated:
                     metric, target = "rated", int(rated[1])
+                elif quality in {"teamoftheweek", "teamoftheweekplayers", "totw", "totwplayers"}:
+                    metric, target = "rarity", TOTW_RARE_TYPE
                 elif quality in {
                     "goldplayers",
                     "joueursor",

@@ -247,9 +247,13 @@ class SbcWorkspace:
         )
         return hashlib.sha256(serialized.encode()).hexdigest(), pool
 
-    def load_pool(self, db, market, reference):
+    def load_pool(self, db, market, reference, *, market_estimates=False):
         return self.players.load_pool(
-            db, market, now=reference, keep_owned_estimates=self.config.mode == "local"
+            db,
+            market,
+            now=reference,
+            keep_owned_estimates=self.config.mode == "local",
+            keep_market_estimates=market_estimates,
         )
 
     @staticmethod
@@ -439,6 +443,7 @@ class SbcWorkspace:
                 self.require_revision(revision, request.expected_revision)
                 pool = self.load_pool(db, challenge.market, reference)
             started = monotonic()
+            market_estimates = False
             # Chercher d'abord un remplissage sans achat, sous les mêmes limites de valeur.
             club = [c for c in pool if c.owned and not c.protected]
             outcome = (
@@ -477,6 +482,31 @@ class SbcWorkspace:
                     < self.solver.priority_cost(outcome.total_cost, 0, tolerance or 0)
                 ):
                     outcome, club_only = mixed, False
+            remaining = request.seconds - (monotonic() - started)
+            if (
+                outcome.status == "infeasible"
+                and self.config.mode == "local"
+                and request.automatic_limits
+                and remaining > 0
+            ):
+                with closing(self.players.open_database(self.config.database)) as db:
+                    estimated_pool = self.load_pool(
+                        db, challenge.market, reference, market_estimates=True
+                    )
+                available = {card.key for card in self.solver.eligible(challenge, pool)}
+                if any(
+                    card.key not in available
+                    for card in self.solver.eligible(challenge, estimated_pool)
+                ):
+                    estimated = self.solver.solve(
+                        challenge,
+                        estimated_pool,
+                        seconds=max(0.001, request.seconds - (monotonic() - started)),
+                        club_price_tolerance=tolerance or 0,
+                        minimize_card_ceiling=True,
+                    )
+                    outcome, pool = estimated, estimated_pool
+                    market_estimates = True
             outcome = outcome.model_copy(update={"elapsed_seconds": monotonic() - started})
             selected_keys = {a.candidate_key for a in outcome.assignments}
             selected = [card for card in pool if card.key in selected_keys]
@@ -509,7 +539,9 @@ class SbcWorkspace:
                     db, latest_document, latest_challenge, latest_reference
                 )
                 self.require_revision(latest_revision, revision)
-                current = self.load_pool(db, challenge.market, latest_reference)
+                current = self.load_pool(
+                    db, challenge.market, latest_reference, market_estimates=market_estimates
+                )
                 placement = self.placement_plan(db, report)
             if (
                 outcome.status in {"optimal", "feasible"}

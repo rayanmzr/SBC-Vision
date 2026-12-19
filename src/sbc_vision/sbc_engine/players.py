@@ -1075,7 +1075,13 @@ def list_items(db: sqlite3.Connection, *, unprotected_only: bool = False) -> lis
 
 
 def load_pool(
-    db, market, *, now=None, max_age_hours=24, keep_owned_estimates=False
+    db,
+    market,
+    *,
+    now=None,
+    max_age_hours=24,
+    keep_owned_estimates=False,
+    keep_market_estimates=False,
 ) -> list[Candidate]:
     now = now or datetime.now(UTC)
     if market not in ("ps", "pc") or max_age_hours <= 0:
@@ -1088,9 +1094,10 @@ def load_pool(
         if observed.tzinfo is None:
             raise ValueError("La date de collecte doit inclure son fuseau horaire.")
         value = card["prices"].get(market)
-        # Une ancienne estimation du club ne constitue pas un prix d'achat.
+        # La demande explicite d'estimations n'autorise aucun achat.
+        keep_estimate = keep_owned_estimates if owned else keep_market_estimates
         if observed > now or (
-            observed < now - timedelta(hours=max_age_hours) and not (owned and keep_owned_estimates)
+            observed < now - timedelta(hours=max_age_hours) and not keep_estimate
         ):
             value = None
         if type(value) is not int or value <= 0:
@@ -1111,6 +1118,7 @@ def load_pool(
                 chemistry_kind=card.get("chemistry_kind", "unsupported"),
                 max_quantity=1 if owned else card.get("market_quantity", 1),
                 is_rare=card["is_rare"],
+                rare_type=card.get("rare_type"),
                 owned=owned,
                 protected=protected,
                 value=value,

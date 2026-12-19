@@ -59,6 +59,8 @@ def metric(rule, cards, challenge):
         return challenge.score_progress + sum(c.item_score for c in cards)
     if name == "rare":
         return sum(c.is_rare for c in cards)
+    if name == "rarity":
+        return sum(c.rare_type == rule.target for c in cards)
     if name == "quality":
         return sum(c.card_level == rule.target for c in cards)
     if name == "rated":
@@ -83,6 +85,7 @@ def condition_checks(challenge, cards):
                 rule.metric in {"club", "clubs", "same_club", "chemistry"}
                 and any(c.club_id is None for c in cards)
             )
+            or (rule.metric == "rarity" and any(c.rare_type is None for c in cards))
             or (rule.metric == "quality" and any(c.card_level is None for c in cards))
             or (rule.metric == "chemistry" and any(c.chemistry_kind != "standard" for c in cards))
         )
@@ -131,6 +134,7 @@ def eligible(challenge, pool):
         and quality_matches(challenge, c)
         and (not need_score or c.item_score is not None)
         and (not need_club or c.club_id is not None)
+        and (not any(r.metric == "rarity" for r in rules) or c.rare_type is not None)
         and (not any(r.metric == "quality" for r in rules) or c.card_level is not None)
         and (not any(r.metric == "chemistry" for r in rules) or c.chemistry_kind == "standard")
         and all(compare(c.rating, r.op, r.value) for r in rules if r.metric == "rating")
@@ -278,15 +282,28 @@ def expression(rule, cards, used, model, challenge, ratings):
         return challenge.score_progress + sum(
             c.item_score * n for c, n in zip(cards, used, strict=True)
         )
-    if name in {"rare", "quality", "rated", "nation", "league", "club"}:
+    if name in {"rare", "rarity", "quality", "rated", "nation", "league", "club"}:
         return sum(n for c, n in zip(cards, used, strict=True) if metric(rule, [c], challenge))
     if name == "team_rating":
         # 242 = 2 × 11² : calcul entier équivalent à la correction et à l'arrondi.
         total, excess = sum(ratings), []
-        for rating in ratings:
-            value = model.new_int_var(0, 1089, "excess")
-            model.add_max_equality(value, [11 * rating - total, 0])
-            excess.append(value)
+        if challenge.position_mode == "any":
+            by_rating = defaultdict(list)
+            for card, selected in zip(cards, used, strict=True):
+                by_rating[card.rating].append(selected)
+            for rating, selected in by_rating.items():
+                count = model.new_int_var(0, min(11, len(selected)), "rating_count")
+                model.add(count == sum(selected))
+                deviation = model.new_int_var(0, 1089, "rating_deviation")
+                model.add_max_equality(deviation, [11 * rating - total, 0])
+                contribution = model.new_int_var(0, 11 * 1089, "rating_contribution")
+                model.add_multiplication_equality(contribution, [deviation, count])
+                excess.append(contribution)
+        else:
+            for rating in ratings:
+                value = model.new_int_var(0, 1089, "excess")
+                model.add_max_equality(value, [11 * rating - total, 0])
+                excess.append(value)
         grade = model.new_int_var(0, 99, "team_rating")
         model.add_division_equality(grade, 2 * (11 * total + sum(excess)) + 11, 242)
         return grade
@@ -364,12 +381,25 @@ def solve(
     if not 0 < seconds <= 60:
         raise ValueError("Le délai doit être compris entre 0 et 60 secondes, zéro exclu.")
     start, cards, model = time.monotonic(), eligible(challenge, pool), cp_model.CpModel()
+    if challenge.mode == "squad" and challenge.position_mode == "preferred":
+        squad_positions = set(challenge.positions)
+        cards = [c for c in cards if squad_positions.intersection(c.positions)]
     kept = {c.key for c in cards}
     excluded = [c.key for c in pool if c.key not in kept]
     choices, ratings = {}, []
     if challenge.mode == "score":
         # Les copies sont autorisées jusqu'à la quantité connue, jamais au-delà.
         used = [model.new_int_var(0, c.max_quantity, c.key) for c in cards]
+    elif challenge.position_mode == "any":
+        # Sans condition de poste, l'ordre des cartes n'a aucun effet sur la solution.
+        used = [model.new_bool_var(c.key) for c in cards]
+        model.add(sum(used) == len(challenge.positions))
+        by_player = defaultdict(list)
+        for card, selected in zip(cards, used, strict=True):
+            by_player[card.base_id].append(selected)
+        for variables in by_player.values():
+            model.add_at_most_one(variables)
+        ratings = [c.rating * selected for c, selected in zip(cards, used, strict=True)]
     else:
         by_slot, by_card, by_player = defaultdict(list), [[] for _ in cards], defaultdict(list)
         for i, card in enumerate(cards):
@@ -385,13 +415,12 @@ def solve(
             model.add_exactly_one(v for i, v in by_slot[slot])
             ratings.append(sum(cards[i].rating * v for i, v in by_slot[slot]))
             # Deux postes identiques n'ont pas besoin d'explorer toutes les permutations.
-            group = "any" if challenge.position_mode == "any" else position
-            if group in previous_slot:
-                previous = previous_slot[group]
+            if position in previous_slot:
+                previous = previous_slot[position]
                 model.add(
                     sum(i * v for i, v in by_slot[previous]) < sum(i * v for i, v in by_slot[slot])
                 )
-            previous_slot[group] = slot
+            previous_slot[position] = slot
         for variables in by_player.values():
             model.add_at_most_one(variables)
         used = [sum(variables) for variables in by_card]
@@ -438,7 +467,13 @@ def solve(
     def optimize(objective, time_limit):
         model.minimize(objective)
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds, solver.parameters.num_search_workers = time_limit, 1
+        solver.parameters.max_time_in_seconds = time_limit
+        solver.parameters.num_search_workers = (
+            4
+            if len(cards) >= 300
+            and any(r.metric in {"chemistry", "team_rating"} for r in challenge.conditions)
+            else 1
+        )
         status = solver.solve(model)
         if status == cp_model.MODEL_INVALID:
             raise ValueError(solver.solution_info())
@@ -460,7 +495,7 @@ def solve(
             cheaper, refined = optimize(secondary, remaining)
             if refined in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 solver, status = cheaper, refined
-    if challenge.mode == "score":
+    if challenge.mode == "score" or challenge.position_mode == "any":
         keys = [c.key for c, n in zip(cards, used, strict=True) for _ in range(solver.value(n))]
         team = [Assignment(slot=i, candidate_key=k) for i, k in enumerate(keys)]
     else:

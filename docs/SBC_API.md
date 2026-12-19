@@ -223,7 +223,9 @@ comptages OCR restent séparés ; aucun score indépendant de précision n'est a
 
 `POST /api/v1/sbc/read` reçoit `source: "dom"`, le texte des conditions de l'écran,
 les postes, le budget et la série de marché. Le parseur dynamique refuse les règles
-non reconnues et ne leur attribue aucune confiance OCR. L'extension envoie ensuite
+non reconnues et ne leur attribue aucune confiance OCR. Les noms abrégés et les
+variantes d'année de fondation doivent désigner une entrée unique du catalogue.
+Une condition TOTW compte les cartes de cette rareté précise. L'extension envoie ensuite
 le Challenge au solveur. Les valeurs ne sont pas codées pour un nom de défi.
 
 Seuls les emplacements ouverts du terrain sont transmis : les cases verrouillées et
@@ -238,8 +240,10 @@ Le moteur cherche le coût total ajusté le plus bas. Le classement favorise une
 possédée si son surcoût est inférieur à 600 crédits. À coût ajusté égal, la valeur de
 la carte la plus chère départage les équipes. Le rapport donne le montant d'achat et
 la valeur maximale réellement nécessaires à la composition proposée. En mode local,
-le dernier prix connu d'une carte possédée reste une estimation après 24 h. Les achats
-exigent un prix récent.
+le dernier prix connu d'une carte possédée reste une estimation après 24 h. Si
+le solveur prouve qu'aucune équipe ne respecte les conditions avec les prix
+récents, le mode automatique cherche une proposition avec les derniers prix
+connus. Les achats concernés sont signalés comme estimations à vérifier et restent manuels.
 Le champ `report.selection_scope` indique `club` ou `club_and_market` : le statut optimal
 porte sur le pool retenu, pas sur une comparaison globale entre ces deux stratégies.
 Les appels sans cette préférence conservent l'optimisation économique du pool complet.

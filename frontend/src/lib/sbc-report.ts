@@ -19,6 +19,7 @@ export type Candidate = {
     value?: number | null;
     max_quantity?: number;
     is_rare: boolean;
+    rare_type?: number | null;
     chemistry_kind?: 'standard' | 'unsupported';
     observed_at: string;
     source_url: string;
@@ -213,6 +214,7 @@ export function conditionLabel(condition: Condition): string {
         rating: 'Note individuelle',
         rated: 'Joueurs avec une note cible',
         rare: 'Joueurs rares',
+        rarity: 'Rareté de carte',
         nation: 'Nationalité',
         league: 'Championnat',
         club: 'Club',

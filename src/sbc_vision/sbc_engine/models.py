@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sbc_vision.contracts.geometry import BoundingBox
 
 STATS_UNCERTAIN = "Statistiques à relire."
+TOTW_RARE_TYPE = 3
 
 
 class StrictModel(BaseModel):
@@ -79,6 +80,7 @@ class Condition(StrictModel):
         "rating",
         "rated",
         "rare",
+        "rarity",
         "nation",
         "league",
         "club",
@@ -115,6 +117,8 @@ class Condition(StrictModel):
                 )
         elif self.metric in {"nation", "league", "club", "rated"} and type(self.target) is not int:
             raise ValueError("Cette condition doit indiquer un identifiant ou une note cible.")
+        if self.metric == "rarity" and (type(self.target) is not int or self.target < 0):
+            raise ValueError("Cette condition doit indiquer une rareté connue.")
         if self.metric == "quality" and self.target not in {"BRONZE", "SILVER", "GOLD"}:
             raise ValueError("Qualité de carte inconnue.")
         return self
@@ -178,6 +182,7 @@ class Candidate(StrictModel):
     chemistry_kind: Literal["standard", "unsupported"] = "unsupported"
     max_quantity: int = Field(default=1, ge=1, le=100)
     is_rare: bool
+    rare_type: int | None = Field(default=None, ge=0)
     owned: bool
     protected: bool = False
     # Valeur sacrifiée si possédée, prix d'achat sinon. Un inconnu reste None.

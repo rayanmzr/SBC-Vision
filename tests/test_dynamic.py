@@ -85,6 +85,45 @@ def test_specific_ids_and_named_targets_require_catalogue_evidence(setup):
     assert parsed("Nation France: Min 2", db, ["CM", "ST"])["ready"]
 
 
+def test_club_display_names_resolve_from_the_catalogue_and_ambiguity_is_rejected(setup):
+    db, _ = setup
+    db.executemany(
+        "INSERT INTO catalogue_entities (kind, id, name, player_count) VALUES (?, ?, ?, ?)",
+        [
+            ("club", 9001, "Monteverde", 20),
+            ("club", 9005, "Woodborough Utd", 20),
+            ("club", 9007, "Woodborough City", 20),
+            ("league", 9002, "Northern Premier League", 60),
+        ],
+    )
+    report = parsed(
+        "Monteverde 1910 OR Woo United: Min. 2 Players\nNorth Premier League: Min. 1 Player",
+        db,
+        ["CM", "ST"],
+    )
+    assert report["ready"], report["issues"]
+    assert [(r["metric"], r["target"]) for r in report["challenge"]["conditions"]] == [
+        ("club", [9001, 9005]),
+        ("league", 9002),
+    ]
+    db.execute("INSERT INTO catalogue_entities VALUES ('club', 9006, 'Woodville Utd', 18)")
+    assert not parsed("Woo United: Min. 1 Player", db, ["ST"])["ready"]
+    assert not parsed("Unlisted 1901: Min. 1 Player", db, ["ST"])["ready"]
+
+
+@pytest.mark.parametrize("label", ["Team of the Week", "TOTW Players"])
+def test_team_of_the_week_counts_a_specific_rarity_not_all_rare_cards(setup, label):
+    db, pool = setup
+    report = parsed(f"{label}: Min. 1 Player", db, ["ST"])
+    assert report["ready"], report["issues"]
+    challenge = Challenge.model_validate(report["challenge"])
+    assert solve(challenge, pool).status == "infeasible"
+    cards = [c.model_copy(update={"rare_type": 3}) if c.key == "club:demo-003" else c for c in pool]
+    result = solve(challenge, cards)
+    assert result.assignments[0].candidate_key == "club:demo-003"
+    assert verification(challenge, cards, result)["valid"]
+
+
 def test_named_alternatives_count_players_across_clubs_and_apply_the_nation_quota(setup):
     db, pool = setup
     names = [(51, "Chelsea"), (52, "Liverpool"), (53, "Autre club fictif")]
@@ -193,7 +232,8 @@ def test_completed_score_challenge_does_not_sacrifice_anything(setup):
 @pytest.mark.parametrize(
     "ratings, expected", [([80] * 9 + [83] * 2, 81), ([80] * 10 + [83], 80), ([84] * 11, 84)]
 )
-def test_eleven_player_rating_uses_correction_and_rounding(setup, ratings, expected):
+@pytest.mark.parametrize("position_mode", ["preferred", "any"])
+def test_eleven_player_rating_uses_correction_and_rounding(setup, ratings, expected, position_mode):
     _, pool = setup
     cards = [
         pool[0].model_copy(
@@ -210,6 +250,7 @@ def test_eleven_player_rating_uses_correction_and_rounding(setup, ratings, expec
     challenge = Challenge(
         rules_version="dynamic-v1",
         positions=["CM"] * 11,
+        position_mode=position_mode,
         market="pc",
         budget=0,
         conditions=[Condition(metric="team_rating", value=expected)],

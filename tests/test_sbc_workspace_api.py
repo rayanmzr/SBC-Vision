@@ -273,6 +273,21 @@ def test_automatic_limits_are_derived_from_the_cheapest_feasible_team(client):
     assert report["challenge"]["max_card_value"] == 400
 
 
+def test_automatic_market_fallback_uses_dated_prices_only_when_needed(client, service):
+    dom_scan(service)
+    challenge = {"positions": ["ST"], "market": "pc", "budget": 9999}
+    body = {"expected_revision": service.snapshot().revision, "challenge": challenge}
+    strict_response = client.post("/api/v1/sbc/solve", json=body)
+    assert strict_response.json()["report"]["solution"]["status"] == "infeasible"
+    result = client.post("/api/v1/sbc/solve", json={**body, "automatic_limits": True})
+    assert result.status_code == 200, result.text
+    report = result.json()["report"]
+    assert report["verification"]["valid"]
+    assert report["solution"]["purchase_cost"] == 400
+    assert report["selected_candidates"][0]["observed_at"] == "2026-10-30T12:00:00+00:00"
+    assert result.json()["placement"]["cards"] == []
+
+
 @pytest.mark.parametrize("protect_club", [False, True])
 def test_club_preference_uses_owned_cards_then_market_if_they_are_protected(
     client, service, protect_club
